@@ -54,6 +54,39 @@ It simulates every mood on 1–4 bulbs and fails on bad values, sparkles that ov
 and moods that flash without being tagged `flashes` or `glitchy`. Shuffle and Surprise
 me skip moods tagged `flashes` or `guide`.
 
+## Adding a kind of light
+
+Got a light Glowbo doesn't speak yet? A backend is usually 100–200 lines. Subclass
+`NetLight` in `glowbo/devices/` (`wled.py` is the smallest example) and implement:
+
+- `probe()`: read the state from the device; raise if it's unreachable.
+- `send(cmd)`: one merged command. `on`, `bri` (1–254), `xy`/`rgb`, `ct` (mireds),
+  `effect`, `transition` (100 ms units). Send only what's present.
+- `from_host()`: for manual add. Optionally `from_mdns()` (set `mdns_type`) or
+  `discover()`, plus `setup()` if pairing needs a token or a button press.
+- `caps()`: colour or not, white range, effect names.
+- `max_rate`: how many updates per second the device can take. The base queue does the
+  rest, dropping stale frames instead of lagging.
+
+Register it in `NET_KINDS` in `glowbo/devices/__init__.py`, give it a fake in
+`tools/fake_lights.py`, and add a case to `tools/test_backends.py`:
+
+```powershell
+.venv\Scripts\python tools\test_backends.py   # every backend against its fake, payloads checked
+```
+
+Then moods, sync, cues, scenes and schedules all work on it for free.
+
+**Don't have the hardware?** Write the fake from the vendor's API docs and test against
+that. **Have the hardware but not the time?** Open an issue with your model, or send one
+over and it'll get a backend.
+
+## Adding a cue
+
+Cues live in `glowbo/cues.py`. Each is a function `(t, i, n, params) -> (rgb, level, sharp)`
+plus a duration. Keep them short (1–8 s), bright, and honest about flashing: tag strobe-y
+ones `flashes`.
+
 ## Layout and gotchas
 
 See the module docstrings and [CLAUDE.md](CLAUDE.md), which collects the hard-won

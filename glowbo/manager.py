@@ -11,11 +11,16 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import aiohttp
 from bleak import BleakClient, BleakScanner
 
 from . import protocol as P
 from . import winstartup
+from .devices import LABELS, NET_KINDS, NetLight
+from .devices import create as create_device
+from .devices import discover as discover_network
 from .light import HueLight, describe
+from .cues import CueRunner
 from .schedule import Scheduler
 from .sync.mood import MoodSync
 from .sync.music import MusicSync
@@ -35,7 +40,9 @@ def config_dir() -> Path:
 class Manager:
     def __init__(self, path: Path | None = None):
         self.path = path or config_dir() / "config.json"
-        self.lights: dict[str, HueLight] = {}
+        self.lights: dict = {}  # address -> HueLight | NetLight
+        self._unknown: list[dict] = []  # config entries for kinds this build does not know
+        self.http: aiohttp.ClientSession | None = None
         self.settings: dict = dict(DEFAULT_SETTINGS)
         # Windows BLE gets flaky with overlapping scans/connects; serialise them.
         self.radio_lock = asyncio.Lock()
@@ -43,6 +50,8 @@ class Manager:
         self.music = MusicSync(self)
         self.mood = MoodSync(self)
         self.scheduler = Scheduler(self)
+        self.cues = CueRunner(self)
+        self.overlay = False  # a cue is playing: sync modes hold their frames
         self.stop_event = asyncio.Event()
         self._saved_before_sync: dict[str, dict] = {}
         self._listeners: set[Callable[[str], Awaitable[None]]] = set()
@@ -62,8 +71,16 @@ class Manager:
             data = {}
         self.settings = {**DEFAULT_SETTINGS, **data.get("settings", {})}
         for e in data.get("lights", []):
-            addr = e["address"].upper()
-            self.lights[addr] = HueLight(addr, e.get("name") or addr, self, model=e.get("model"))
+            kind = e.get("kind", "hue-ble")
+            if kind == "hue-ble":
+                addr = e["address"].upper()
+                self.lights[addr] = HueLight(addr, e.get("name") or addr, self, model=e.get("model"))
+            elif kind in NET_KINDS:
+                light = create_device(self, e)
+                self.lights[light.address] = light
+            else:
+                log.warning("unknown light kind %r in config, keeping it as-is", kind)
+                self._unknown.append(e)
         self.screen.load(data.get("screen", {}))
         self.music.load(data.get("music", {}))
         self.mood.load(data.get("mood", {}))
@@ -74,7 +91,9 @@ class Manager:
         if not self._loaded:
             return
         data = {
-            "lights": [{"address": l.address, "name": l.name, "model": l.model} for l in self.lights.values()],
+            "lights": [l.config() if isinstance(l, NetLight) else
+                       {"kind": "hue-ble", "address": l.address, "name": l.name, "model": l.model}
+                       for l in self.lights.values()] + self._unknown,
             "settings": self.settings,
             "screen": self.screen.dump(),
             "music": self.music.dump(),
@@ -88,6 +107,7 @@ class Manager:
     async def start(self) -> None:
         self.load()
         self.save()  # writes defaults (e.g. the midnight/6 AM rules) on first run
+        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6))
         self._tasks = [
             asyncio.create_task(self._broadcaster(), name="broadcast"),
             asyncio.create_task(self._idle_watch(), name="idle-watch"),
@@ -102,6 +122,8 @@ class Manager:
         await asyncio.gather(*(l.close() for l in self.lights.values()), return_exceptions=True)
         for t in self._tasks:
             t.cancel()
+        if self.http:
+            await self.http.close()
 
     # ------------------------------------------------------------ state fan-out
 
@@ -130,8 +152,10 @@ class Manager:
             "music": self.music.snapshot(),
             "mood": self.mood.snapshot(),
             "schedule": self.scheduler.snapshot(),
-            "settings": {**self.settings, "startup": winstartup.enabled()},
-            "effects": [e for e in P.EFFECTS if e != "none"],
+            "cues": self.cues.snapshot(),
+            "settings": {**{k: v for k, v in self.settings.items() if k != "api_key"},
+                         "api_key_set": bool(self.settings.get("api_key")), "startup": winstartup.enabled()},
+            "kinds": LABELS,
         }
 
     async def _broadcaster(self) -> None:
@@ -157,7 +181,7 @@ class Manager:
                 continue
             now = time.monotonic()
             for light in self.lights.values():
-                if light.connected and now - light.last_active > idle:
+                if light.caps().get("release") and light.connected and now - light.last_active > idle:
                     light.release()
 
     # ------------------------------------------------------------ control
@@ -167,11 +191,17 @@ class Manager:
             return list(self.lights.values())
         if isinstance(ids, str):
             ids = [ids]
-        return [self.lights[a.upper()] for a in ids if a.upper() in self.lights]
+        out = []
+        for a in ids:  # BLE addresses are stored uppercase, network ids as-is
+            light = self.lights.get(a) or self.lights.get(str(a).upper())
+            if light:
+                out.append(light)
+        return out
 
     def release_all(self) -> None:
         for light in self.lights.values():
-            light.release()
+            if light.caps().get("release"):
+                light.release()
         self.changed()
 
     def connect_all(self) -> None:
@@ -191,6 +221,11 @@ class Manager:
             if name != mode:
                 await other.stop()
         modes[mode].start()
+
+    def resync(self) -> None:
+        """After a cue: make every sync mode re-send its next frame even if nothing changed."""
+        for mode in (self.screen, self.music, self.mood):
+            mode._sent.clear()
 
     def end_sync_session(self) -> None:
         """Forget the pre-sync light state (e.g. the sleep timer switched everything off)."""
@@ -212,18 +247,33 @@ class Manager:
             self.settings["idle_release_min"] = max(0, min(240, int(d["idle_release_min"])))
         if "startup" in d:
             winstartup.enable() if d["startup"] else winstartup.disable()
+        if "api_key" in d:
+            self.settings["api_key"] = str(d["api_key"]).strip()[:128]
         self.save()
         self.changed()
 
     async def scan(self, timeout: float = 6.0) -> list[dict]:
+        """Hue Bluetooth bulbs and network lights, found in parallel."""
+        ble, net = await asyncio.gather(self._scan_ble(timeout), discover_network(self, min(timeout, 4.0)),
+                                        return_exceptions=True)
+        if isinstance(ble, BaseException):
+            log.warning("Bluetooth scan failed: %s", describe(ble))
+            ble = []
+        if isinstance(net, BaseException):
+            log.warning("network discovery failed: %s", describe(net))
+            net = []
+        return ble + net
+
+    async def _scan_ble(self, timeout: float) -> list[dict]:
         async with self.radio_lock:
             found = await BleakScanner.discover(timeout=timeout, return_adv=True)
         out = []
         for dev, adv in found.values():
             if P.HUE_ADV_SERVICE in [u.lower() for u in adv.service_uuids or []]:
                 addr = dev.address.upper()
-                out.append({"address": addr, "name": adv.local_name or dev.name or "Hue light",
-                            "rssi": adv.rssi, "known": addr in self.lights})
+                out.append({"kind": "hue-ble", "label": "Hue Bluetooth", "id": addr, "address": addr,
+                            "name": adv.local_name or dev.name or "Hue light", "rssi": adv.rssi,
+                            "known": addr in self.lights, "pair": "ble"})
         out.sort(key=lambda d: -d["rssi"])
         return out
 
@@ -263,8 +313,37 @@ class Manager:
         log.info("paired %s (%s)", light.name, address)
         return light.snapshot()
 
+    async def add(self, kind: str, cand: dict, **extra) -> list[dict]:
+        """Pair/add network lights from a candidate (scan result or manual add)."""
+        configs = await NET_KINDS[kind].setup(self, cand, **extra)
+        added = []
+        for cfg in configs:
+            old = self.lights.get(cfg["id"])
+            if old:  # re-pair: new token/key, same light
+                await old.close()
+            light = create_device(self, cfg)
+            self.lights[light.address] = light
+            light.start()
+            added.append(light)
+        self.save()
+        self.changed()
+        log.info("added %s", ", ".join(f"{l.name} ({l.kind})" for l in added))
+        return [l.snapshot() for l in added]
+
+    async def add_host(self, kind: str, host: str, **extra) -> tuple[list[dict], list[dict]]:
+        """Manual add by address. Returns (added lights, candidates that still need pairing)."""
+        cands = await NET_KINDS[kind].from_host(self, host, **extra)
+        added = []
+        for c in cands:
+            c["label"] = LABELS.get(kind, kind)
+            c["known"] = c["id"] in self.lights
+            if c.get("pair") == "none" or (c.get("pair") == "token" and extra.get("token")):
+                added += await self.add(kind, c, **extra)
+        done = {l["address"] for l in added}
+        return added, [c for c in cands if c.get("pair") != "none" and c["id"] not in done and not added]
+
     async def forget(self, address: str) -> None:
-        light = self.lights.pop(address.upper(), None)
+        light = self.lights.pop(address, None) or self.lights.pop(address.upper(), None)
         if light:
             await light.close()
             self.screen.zones.pop(light.address, None)

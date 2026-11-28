@@ -34,9 +34,10 @@ function connect() {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
     if (m.type === 'state') { state = m; render(); }
-    else if (m.type === 'scan_result') renderScan(m.devices);
+    else if (m.type === 'scan_result') renderScan(m.devices, !!m.manual);
     else if (m.type === 'pair_result') onPaired(m);
     else if (m.type === 'notice') toast(m.message);
+    else if (m.type === 'cue_result' && !m.queued) toast(`Cue not queued: ${m.reason || 'busy'}`, true);
     else if (m.type === 'error') toast(m.message, true);
   };
 }
@@ -116,7 +117,7 @@ function makeCard(l) {
       <div class="bulb"></div>
       <div class="grow">
         <h3 class="name" title="Double-click to rename"></h3>
-        <div class="status"><span class="dot"></span><span class="status-text"></span></div>
+        <div class="status"><span class="dot"></span><span class="status-text"></span><span class="kind-badge"></span></div>
       </div>
       <button class="pwr" aria-label="On or off"></button>
       <button class="more ghost" aria-label="More">···</button>
@@ -140,6 +141,7 @@ function makeCard(l) {
     </div>
     <div class="pane" data-pane="fx" hidden>
       <div class="fx-grid"></div>
+      <select class="fx-select" aria-label="Effect" hidden></select>
       <label class="inline small muted">Speed <input type="range" class="fx-speed" min="0" max="254"></label>
     </div>
     <div class="meta small muted"></div>`;
@@ -183,13 +185,10 @@ function makeCard(l) {
     wh.append(b);
   });
 
-  const fx = $('.fx-grid', el);
-  ['none', ...(state.effects || [])].forEach(name => {
-    const b = document.createElement('button');
-    b.className = 'chip fx'; b.dataset.fx = name; b.textContent = name === 'none' ? 'Off' : cap(name);
-    b.onclick = () => send({ type: 'set', ids, effect: name });
-    fx.append(b);
-  });
+  c.fxKey = null;
+  const fxSel = $('.fx-select', el);
+  trackBusy(fxSel);
+  fxSel.onchange = () => send({ type: 'set', ids, effect: fxSel.value });
   trackBusy(c.fxSpeed);
   c.fxSpeed.oninput = () => throttled('fs' + id, () => {
     const L = light(id);
@@ -256,7 +255,7 @@ function updateCard(c, l) {
   }
   $$('.fx', c.el).forEach(b => b.classList.toggle('active', b.dataset.fx === (l.effect || 'none')));
   $$('.white', c.el).forEach((b, i) => b.classList.toggle('active', l.mode === 'ct' && Math.abs((l.kelvin || 0) - WHITES[i][0]) < 120));
-  const bits = [l.model && `Model ${l.model}`, l.firmware && `fw ${l.firmware}`];
+  const bits = [l.model && `Model ${l.model}`, l.firmware && `fw ${l.firmware}`, l.caps && l.caps.host];
   if (l.status === 'connected' && l.write_rate) bits.push(`${l.write_rate.toFixed(0)} updates/s`);
   if (l.status === 'connected' && l.write_ms != null) bits.push(`${Math.round(l.write_ms)} ms/write`);
   c.meta.textContent = bits.filter(Boolean).join(' · ');
@@ -264,6 +263,46 @@ function updateCard(c, l) {
     c.tabInit = true;
     setTab(c, l.effect && l.effect !== 'none' ? 'fx' : l.mode === 'ct' ? 'white' : 'color');
   }
+  applyCaps(c, l);
+}
+
+// Each kind of light says what it can do; the card only shows what applies.
+function applyCaps(c, l) {
+  const caps = l.caps || {};
+  const effects = caps.effects || [];
+  const key = effects.join('|');
+  const grid = $('.fx-grid', c.el), sel = $('.fx-select', c.el);
+  if (c.fxKey !== key) {
+    c.fxKey = key;
+    grid.innerHTML = '';
+    sel.innerHTML = '';
+    const many = effects.length > 15;
+    grid.hidden = many;
+    sel.hidden = !many;
+    ['none', ...effects].forEach(name => {
+      if (many) {
+        const o = document.createElement('option');
+        o.value = name; o.textContent = name === 'none' ? 'No effect' : name;
+        sel.append(o);
+      } else {
+        const b = document.createElement('button');
+        b.className = 'chip fx'; b.dataset.fx = name; b.textContent = name === 'none' ? 'Off' : cap(name);
+        b.onclick = () => send({ type: 'set', ids: [l.address], effect: name });
+        grid.append(b);
+      }
+    });
+  }
+  if (!sel.hidden) setVal(sel, l.effect || 'none');
+  const has = { color: caps.color !== false, white: caps.ct !== false, fx: effects.length > 0 };
+  $$('.tabs button', c.el).forEach(b => { b.hidden = !has[b.dataset.tab]; });
+  $('.tabs', c.el).hidden = !(has.color || has.white || has.fx);
+  if (!has[c.tab]) setTab(c, ['color', 'white', 'fx'].find(t => has[t]) || 'color');
+  const [kmin, kmax] = caps.ct_k || [2000, 6500];
+  if (+c.kelvin.min !== kmin || +c.kelvin.max !== kmax) { c.kelvin.min = kmin; c.kelvin.max = kmax; }
+  $$('.white', c.el).forEach((b, i) => { b.hidden = WHITES[i][0] < kmin - 60 || WHITES[i][0] > kmax + 60; });
+  $('[data-act=release]', c.el).hidden = !caps.release;
+  $('[data-act=rename]', c.el).hidden = caps.rename === false;
+  $('.kind-badge', c.el).textContent = caps.label || '';
 }
 
 function rename(id) {
@@ -287,6 +326,7 @@ function render() {
   renderConn();
   const anyHeld = state.lights.some(l => ['connected', 'connecting'].includes(l.status));
   $('#holdBtn').textContent = anyHeld ? 'Release to phone' : 'Connect lights';
+  $('#holdBtn').hidden = !state.lights.some(l => l.caps && l.caps.release);
 
   const host = $('#lights'), seen = new Set();
   state.lights.forEach(l => {
@@ -305,6 +345,7 @@ function render() {
 
   renderSync();
   if (moodData) renderMoods();
+  renderCues();
   renderRules();
   renderSettings();
 }
@@ -560,6 +601,92 @@ function wireMoods() {
   bind('#moSleep', 'sleep_min');
 }
 
+/* ------------------------------------------------------------ cues */
+
+let cueData = null;
+const cueCards = new Map();
+
+async function loadCues() {
+  try {
+    cueData = await (await fetch('/api/cues')).json();
+  } catch {
+    setTimeout(loadCues, 3000);
+    return;
+  }
+  const grid = $('#cueGrid');
+  grid.innerHTML = '';
+  cueData.cues.forEach(c => {
+    c.rgb = c.frames.map(row => row.map(hexRgb));
+    const el = document.createElement('div');
+    el.className = 'cue-card';
+    el.innerHTML = '<div class="cue-sw"></div><div class="cue-text"><b></b><span></span></div>' +
+      '<div class="cue-actions"><button class="ghost test">Test</button><button class="ghost copy" title="Copy this cue\'s URL">URL</button></div>';
+    $('b', el).textContent = c.name;
+    $('.cue-text span', el).textContent = c.desc;
+    if (c.tags.includes('flashes')) {
+      const t = document.createElement('span'); t.className = 'mood-tag'; t.textContent = 'Flashes';
+      $('.cue-sw', el).append(t);
+    }
+    const card = { el, c, sw: $('.cue-sw', el), anim: null };
+    const frameAt = ms => {
+      const fr = card.c.rgb, x = Math.min(fr.length - 1, (ms / 1000) * card.c.fps);
+      const k = Math.floor(x), f = x - k, k2 = Math.min(k + 1, fr.length - 1);
+      const col = i => fr[k][i].map((v, j) => v + (fr[k2][i][j] - v) * f);
+      return [col(0), col(1)];
+    };
+    const paint = ([a, b]) => {
+      card.sw.style.background = `radial-gradient(70% 130% at 28% 55%, ${css(a)} 0%, transparent 72%),` +
+        `radial-gradient(70% 130% at 72% 45%, ${css(b)} 0%, transparent 72%), #07070b`;
+    };
+    const brightest = card.c.rgb.reduce((best, row, k) => {
+      const sum = row.flat().reduce((a, v) => a + v, 0);
+      return sum > best[0] ? [sum, k] : best;
+    }, [-1, 0])[1];
+    paint(frameAt(brightest / card.c.fps * 1000));  // the still is the cue's brightest moment
+    el.addEventListener('mouseenter', () => {
+      const t0 = performance.now();
+      const step = now => {
+        const ms = now - t0;
+        paint(frameAt(ms));
+        card.anim = ms < card.c.seconds * 1000 ? requestAnimationFrame(step) : null;
+      };
+      cancelAnimationFrame(card.anim);
+      card.anim = requestAnimationFrame(step);
+    });
+    $('.test', el).onclick = () => send({ type: 'cue', cue: c.id });
+    $('.copy', el).onclick = () => copyText(cueUrl(c.id));
+    cueCards.set(c.id, card);
+    grid.append(el);
+  });
+  $('#cueUrl').textContent = cueUrl('sub');
+  $('#cueCopy').onclick = () => copyText(cueUrl('sub'));
+}
+
+function cueUrl(id) {
+  const key = state && state.settings && state.settings.api_key_set ? '?key=YOUR_KEY' : '';
+  return `${location.origin}/api/cue/${id}${key}`;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast(`Copied ${text}`); } catch { toast(text); }
+}
+
+function renderCues() {
+  const cs = state.cues;
+  if (!cs) return;
+  $('#cues').classList.toggle('running', !!cs.playing);
+  for (const [id, card] of cueCards) card.el.classList.toggle('active', !!cs.playing && cs.playing.cue === id);
+  const bits = [];
+  if (cs.playing) bits.push(`Playing ${cs.playing.name}${cs.playing.count > 1 ? ` ×${cs.playing.count}` : ''}`);
+  if (cs.queued.length) bits.push(`queued: ${cs.queued.join(', ')}`);
+  if (cs.recent.length && !cs.playing) {
+    const r = cs.recent[0];
+    bits.push(`last: ${r.cue} from ${r.source}, ${new Date(r.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+  }
+  $('#cueStats').textContent = bits.join(' · ');
+  if (cueData) $('#cueUrl').textContent = cueUrl('sub');
+}
+
 /* ------------------------------------------------------------ schedule */
 
 function fmtTime(t) {
@@ -661,6 +788,11 @@ function wireSettings() {
   const ir = $('#idleRelease');
   trackBusy(ir);
   ir.onchange = () => send({ type: 'settings', idle_release_min: +ir.value });
+  $('#apiKeySave').onclick = () => {
+    send({ type: 'settings', api_key: $('#apiKey').value });
+    toast($('#apiKey').value ? 'API key saved: cue URLs now need ?key=' : 'API key removed');
+    $('#apiKey').value = '';
+  };
   $('#quitBtn').onclick = () => { if (confirm('Quit Glowbo? Schedules stop until you start it again.')) send({ type: 'quit' }); };
 }
 
@@ -672,31 +804,89 @@ function scan() {
   send({ type: 'scan' });
 }
 
-function renderScan(devs) {
+function renderScan(devs, manual = false) {
   $('#scanBtn').disabled = false;
+  $('#manAdd').disabled = false;
   const host = $('#scanList');
-  host.innerHTML = '';
-  if (!devs.length) {
-    host.innerHTML = '<div class="muted small">No Hue bulbs advertising. Bulbs already connected (here or to the phone) stay hidden.</div>';
+  if (!manual) host.innerHTML = '';
+  if (!devs.length && !manual) {
+    host.innerHTML = '<div class="muted small">Nothing found. Lights already connected (here or to a phone) can stay hidden, and some networks block discovery. Add by address below.</div>';
     return;
   }
   devs.forEach(d => {
+    const id = d.id || d.address;
+    const old = [...host.querySelectorAll('.scan-row')].find(r => r.dataset.addr === id);
+    if (old) old.remove();
     const row = document.createElement('div');
-    row.className = 'scan-row'; row.dataset.addr = d.address;
-    row.innerHTML = '<div class="grow"><b></b><div class="small muted"></div></div><button class="primary"></button>';
+    row.className = 'scan-row'; row.dataset.addr = id;
+    row.innerHTML = '<div class="grow"><b></b><span class="kind-badge"></span><div class="small muted where"></div>' +
+      '<div class="small hint"></div><input class="tok" placeholder="Long-lived access token" hidden></div><button class="primary"></button>';
     $('b', row).textContent = d.name;
-    $('.small', row).textContent = `${d.address} · signal ${d.rssi} dBm${d.known ? ' · already added' : ''}`;
+    $('.kind-badge', row).textContent = d.label || d.kind;
+    $('.where', row).textContent = [d.host || d.address, d.rssi != null ? `signal ${d.rssi} dBm` : null,
+      d.known ? 'already added' : null].filter(Boolean).join(' · ');
+    const hint = d.pair === 'ble' ? 'Make it discoverable in the Hue app first (see above).' : (d.hint || '');
+    $('.hint', row).textContent = hint;
+    $('.hint', row).hidden = !hint;
+    const tok = $('.tok', row);
+    tok.hidden = d.pair !== 'token';
     const b = $('button', row);
-    b.textContent = d.known ? 'Re-pair' : 'Pair';
-    b.onclick = () => { b.disabled = true; b.textContent = 'Pairing…'; send({ type: 'pair', address: d.address }); };
-    host.append(row);
+    const simple = d.pair === 'none';
+    b.textContent = d.known ? (simple ? 'Added' : 'Re-pair') : (simple ? 'Add' : 'Pair');
+    b.disabled = d.known && simple;
+    b.onclick = () => {
+      b.disabled = true;
+      b.textContent = simple ? 'Adding…' : 'Pairing…';
+      if (d.kind === 'hue-ble') send({ type: 'pair', address: d.address });
+      else send({ type: 'pair', kind: d.kind, candidate: d, token: tok.value.trim() });
+    };
+    host.prepend(row);
   });
 }
 
 function onPaired(m) {
-  toast(m.ok ? `Paired ${m.light.name}` : m.message, !m.ok);
-  const row = $(`.scan-row[data-addr="${m.address}"]`);
+  toast(m.message || (m.ok ? 'Added' : 'That didn’t work'), !m.ok);
+  $('#manAdd').disabled = false;
+  const row = [...$$('.scan-row')].find(r => r.dataset.addr === m.address);
   if (row) { const b = $('button', row); b.disabled = m.ok; b.textContent = m.ok ? 'Added' : 'Retry'; }
+}
+
+const MAN_HINTS = {
+  wled: 'The IP of the WLED controller (shown in the WLED app).',
+  nanoleaf: 'The controller’s IP. Next you hold its power button for 5–7 seconds to pair.',
+  lifx: 'The bulb’s IP (LIFX app → bulb → settings → network).',
+  govee: 'The light’s IP. Turn on LAN Control for it in the Govee Home app first.',
+  elgato: 'The IP of the Key Light or Light Strip (Elgato Control Center shows it).',
+  'hue-bridge': 'The bridge’s IP. Next you press its round link button to pair.',
+  hass: 'Your Home Assistant URL plus a long-lived access token (HA → your profile → Security). Adds every light in HA.',
+  openrgb: 'The PC running OpenRGB, with its SDK server started (127.0.0.1 for this PC).',
+};
+
+function wireAdd() {
+  const sel = $('#manKind');
+  const onKind = () => {
+    $('#manHint').textContent = MAN_HINTS[sel.value] || '';
+    $('#manToken').hidden = sel.value !== 'hass';
+    $('#manHost').placeholder = sel.value === 'hass' ? 'http://homeassistant.local:8123'
+      : sel.value === 'openrgb' ? '127.0.0.1' : '192.168.1.50';
+  };
+  const fill = () => {
+    if (sel.options.length || !state) return;
+    Object.entries(state.kinds || {}).filter(([k]) => k !== 'hue-ble').forEach(([k, label]) => {
+      const o = document.createElement('option');
+      o.value = k; o.textContent = label;
+      sel.append(o);
+    });
+    onKind();
+  };
+  sel.onchange = onKind;
+  $('#addBtn').addEventListener('click', fill);
+  $('#manAdd').onclick = () => {
+    const host = $('#manHost').value.trim();
+    if (!host) { toast('Enter an address first', true); return; }
+    $('#manAdd').disabled = true;
+    send({ type: 'add_host', kind: sel.value, host, token: $('#manToken').value.trim() });
+  };
 }
 
 /* ------------------------------------------------------------ misc */
@@ -729,5 +919,7 @@ wireSync();
 wireRules();
 wireSettings();
 wireMoods();
+wireAdd();
 connect();
 loadMoods();
+loadCues();

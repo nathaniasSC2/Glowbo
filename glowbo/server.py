@@ -16,6 +16,12 @@ Commands ("ids" is "all" or a list of bulb addresses):
   settings   {"idle_release_min", "startup"}
   release | connect | scan | pair {"address"} | forget {"address"} | rename {"address", "name"}
   reconnect {"ids"} | quit
+  cue        {"cue": name, "lights", "color", "times", "intensity", "seconds"}
+
+Cues also have their own endpoints for stream tools:
+  GET  /api/cue/<name>?color=ff00ff&times=3&intensity=1&lights=all   (Streamer.bot, Stream Deck...)
+  POST /api/cue  {"cue": "nuke"}          GET /api/cues   (the list, with previews)
+If Settings has an API key, /api/command and /api/cue* need ?key=... or an X-Glowbo-Key header.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from . import moods
+from . import cues, moods
 from . import protocol as P
 from .light import describe
 from .manager import Manager
@@ -36,7 +42,7 @@ from .manager import Manager
 log = logging.getLogger("glowbo.server")
 WEB = Path(__file__).parent / "web"
 _background: set[asyncio.Task] = set()
-SLOW = {"scan", "pair", "rename", "sync", "forget", "rule_run", "settings", "quit"}
+SLOW = {"scan", "pair", "add_host", "rename", "sync", "forget", "rule_run", "settings", "quit"}
 
 
 def translate(d: dict) -> dict:
@@ -47,7 +53,7 @@ def translate(d: dict) -> dict:
         f["bri"] = P.clamp_bri(float(d["bri"]))
     if "rgb" in d:
         r, g, b = (float(c) for c in d["rgb"][:3])
-        f["xy"] = P.rgb_to_xy(r, g, b)
+        f["rgb"], f["xy"] = (r, g, b), P.rgb_to_xy(r, g, b)
     if "xy" in d:
         f["xy"] = (float(d["xy"][0]), float(d["xy"][1]))
     if "kelvin" in d:
@@ -55,10 +61,7 @@ def translate(d: dict) -> dict:
     if "ct" in d:
         f["ct"] = P.clamp_mireds(float(d["ct"]))
     if "effect" in d:
-        name = str(d["effect"]).lower()
-        if name not in P.EFFECTS:
-            raise ValueError(f"unknown effect {name!r}; try one of {', '.join(P.EFFECTS)}")
-        f["effect"] = P.EFFECTS[name]
+        f["effect"] = str(d["effect"])  # each light maps its own effect names
     if "effect_speed" in d:
         f["effect_speed"] = int(d["effect_speed"])
     f["transition"] = max(0, round(float(d.get("transition_ms", 200)) / 100))
@@ -135,11 +138,29 @@ async def dispatch(mgr: Manager, d: dict) -> dict | None:
     if t == "scan":
         return {"type": "scan_result", "devices": await mgr.scan()}
     if t == "pair":
+        kind = d.get("kind", "hue-ble")
+        ident = d.get("address") or (d.get("candidate") or {}).get("id")
         try:
-            light = await mgr.pair(str(d["address"]))
-            return {"type": "pair_result", "ok": True, "address": light["address"], "light": light}
+            if kind == "hue-ble":
+                lights = [await mgr.pair(str(d["address"]))]
+            else:
+                lights = await mgr.add(kind, d["candidate"], token=d.get("token", ""))
+            names = ", ".join(l["name"] for l in lights)
+            return {"type": "pair_result", "ok": True, "address": ident, "lights": lights, "message": f"Added {names}"}
         except Exception as e:  # noqa: BLE001
-            return {"type": "pair_result", "ok": False, "address": d.get("address"), "message": describe(e)}
+            return {"type": "pair_result", "ok": False, "address": ident, "message": describe(e)}
+    if t == "add_host":
+        kind, host = str(d["kind"]), str(d.get("host", "")).strip()
+        if not host:
+            raise ValueError("enter an address")
+        try:
+            added, pending = await mgr.add_host(kind, host, token=d.get("token", ""))
+        except Exception as e:  # noqa: BLE001
+            return {"type": "pair_result", "ok": False, "address": host, "message": describe(e)}
+        if pending:
+            return {"type": "scan_result", "devices": pending, "manual": True}
+        names = ", ".join(l["name"] for l in added) or "nothing new"
+        return {"type": "pair_result", "ok": bool(added), "address": host, "lights": added, "message": f"Added {names}"}
     if t == "forget":
         await mgr.forget(str(d["address"]))
         return None
@@ -151,6 +172,11 @@ async def dispatch(mgr: Manager, d: dict) -> dict | None:
         for light in mgr.targets(d.get("ids", "all")):
             light.reconnect()
         return None
+    if t == "cue":
+        res = mgr.cues.play(d.get("cue", ""), lights=d.get("lights", "all"), color=d.get("color"),
+                            times=d.get("times"), intensity=d.get("intensity", 1.0), seconds=d.get("seconds"),
+                            source=str(d.get("source", "ui")))
+        return {"type": "cue_result", **res}
     if t == "quit":
         mgr.stop_event.set()
         return {"type": "notice", "message": "Glowbo is shutting down"}
@@ -202,7 +228,46 @@ async def close_sockets(app: web.Application) -> None:
         await ws.close(code=1001, message=b"Glowbo is shutting down")
 
 
+def _key_ok(request: web.Request) -> bool:
+    key = request.app["mgr"].settings.get("api_key")
+    return not key or key in (request.query.get("key"), request.headers.get("X-Glowbo-Key"))
+
+
+async def api_cue_get(request: web.Request) -> web.Response:
+    if not _key_ok(request):
+        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
+    q = request.query
+    lights = q.get("lights", "all")
+    try:
+        res = request.app["mgr"].cues.play(request.match_info["name"], lights="all" if lights == "all" else
+                                           lights.split(","), color=q.get("color"), times=q.get("times"),
+                                           intensity=q.get("intensity", 1.0), seconds=q.get("seconds"),
+                                           source=q.get("source", "url"))
+    except ValueError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    return web.json_response({"ok": True, **res})
+
+
+async def api_cue_post(request: web.Request) -> web.Response:
+    if not _key_ok(request):
+        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
+    try:
+        d = await request.json()
+        res = request.app["mgr"].cues.play(d.get("cue", ""), lights=d.get("lights", "all"), color=d.get("color"),
+                                           times=d.get("times"), intensity=d.get("intensity", 1.0),
+                                           seconds=d.get("seconds"), source=str(d.get("source", "api")))
+    except ValueError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+    return web.json_response({"ok": True, **res})
+
+
+async def api_cues(_request: web.Request) -> web.Response:
+    return web.json_response({"cues": await asyncio.to_thread(cues.catalog)})
+
+
 async def api_command(request: web.Request) -> web.Response:
+    if not _key_ok(request):
+        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
     try:
         d = await request.json()
         res = await dispatch(request.app["mgr"], d)
@@ -265,6 +330,9 @@ def make_app(mgr: Manager) -> web.Application:
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/api/state", api_state)
     app.router.add_get("/api/moods", api_moods)
+    app.router.add_get("/api/cues", api_cues)
+    app.router.add_get("/api/cue/{name}", api_cue_get)
+    app.router.add_post("/api/cue", api_cue_post)
     app.router.add_post("/api/command", api_command)
     app.router.add_static("/static/", WEB)
     return app

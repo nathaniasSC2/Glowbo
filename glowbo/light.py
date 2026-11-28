@@ -1,12 +1,11 @@
-"""One Hue BLE bulb: keeps a connection alive, tracks its state and coalesces writes.
+"""Philips Hue Bluetooth bulbs: one BLE connection per bulb, kept alive and supervised.
 
-Writes are "latest wins": callers merge fields into a pending command and a single
-writer task sends whatever is newest each time the radio is free. That keeps slider
-drags and sync frames from piling up a backlog of stale BLE writes.
+The shared state and the latest-wins command queue live in devices/base.py. This module
+is the Bluetooth part: connecting (by address, from the cached GATT table), reading
+state, notifications, and turning a merged command into the bulb's TLV packet.
 
-Hue bulbs take one BLE connection at a time, so while Glowbo holds a bulb the phone
-app can't reach it. Lights are released after an idle period (and on demand) and
-reconnect automatically the next time anything is sent to them.
+Hue bulbs mostly take one BLE connection at a time, so while Glowbo holds a bulb the
+phone app may not reach it. Idle bulbs get released, and any command reconnects them.
 """
 
 from __future__ import annotations
@@ -15,70 +14,51 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections import deque
 from typing import TYPE_CHECKING
 
 from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 
 from . import protocol as P
+from .devices.base import BaseLight, DeviceError, describe
 
 if TYPE_CHECKING:
     from .manager import Manager
 
+__all__ = ["HueLight", "describe", "LightUnavailable"]
+
 log = logging.getLogger("glowbo.light")
 
-PENDING_TTL = 120.0  # seconds a queued command survives while the light is unreachable
+PENDING_TTL = 120.0  # seconds a queued command survives while the bulb is unreachable
 
 
-class LightUnavailable(Exception):
+class LightUnavailable(DeviceError):
     pass
 
 
-def describe(e: BaseException) -> str:
-    s = str(e).strip()
-    if "Insufficient" in s:
-        return "not paired with this PC (Add light while the bulb is discoverable)"
-    if isinstance(e, (asyncio.TimeoutError, TimeoutError)):
-        return "timed out (out of range, switched off, or held by the phone app)"
-    return s or type(e).__name__
+class HueLight(BaseLight):
+    kind = "hue-ble"
+    label = "Hue Bluetooth"
+    NO_EFFECT = 0
 
-
-class HueLight:
     def __init__(self, address: str, name: str, mgr: Manager, model: str | None = None):
-        self.address = address.upper()
-        self.name = name
-        self.model = model
-        self.firmware: str | None = None
-        self.status = "idle"  # idle | connecting | connected | offline | released
-        self.error: str | None = None
-
-        self.on: bool | None = None
-        self.bri: int | None = None
-        self.ct: int | None = None
-        self.xy: tuple[float, float] | None = None
-        self.effect = 0
-        self.effect_speed: int | None = None
-
-        self.last_active = time.monotonic()
-        self.last_write_ms: float | None = None
-
-        self._mgr = mgr
+        super().__init__(mgr, address.upper(), name, model)
         self._client: BleakClient | None = None
         self._task: asyncio.Task | None = None
-        self._pending: dict = {}
-        self._pending_since = 0.0
-        self._wake = asyncio.Event()
         self._drop = asyncio.Event()
         self._kick = asyncio.Event()
         self._hold = asyncio.Event()
-        self._connected = asyncio.Event()
         self._hold.set()
         self._tlv_ok = True
         self._use_cache = True
-        self._write_times: deque[float] = deque(maxlen=200)
 
-    # ------------------------------------------------------------ public API
+    def caps(self) -> dict:
+        return {**super().caps(), "effects": [e for e in P.EFFECTS if e != "none"], "release": True, "rename": True}
+
+    def effect_name(self) -> str:
+        return P.EFFECT_NAMES.get(self.effect, str(self.effect))
+
+    # ------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -92,14 +72,13 @@ class HueLight:
             self._task = None
 
     def release(self) -> None:
-        """Disconnect so the phone app can have the bulb. Any later command reconnects."""
         if self._hold.is_set():
             log.info("%s released", self.name)
         self._hold.clear()
         self._drop.set()
 
     def connect(self) -> None:
-        self.last_active = time.monotonic()
+        super().connect()
         if not self._hold.is_set():
             self._hold.set()
         self._kick.set()
@@ -108,68 +87,17 @@ class HueLight:
         self._drop.set()
         self.connect()
 
-    @property
-    def connected(self) -> bool:
-        return self.status == "connected"
-
-    async def ensure_connected(self, timeout: float = 30.0) -> bool:
-        self.connect()
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._connected.wait(), timeout)
-        return self.connected
-
-    def set(self, **fields) -> None:
-        """Queue a state change. Fields: on, bri, ct, xy, effect, effect_speed, transition."""
-        f = {k: v for k, v in fields.items() if v is not None}
-        if not f:
-            return
-        if "xy" in f:
-            f["xy"] = (float(f["xy"][0]), float(f["xy"][1]))
-            self._pending.pop("ct", None)
-            self.xy, self.ct = f["xy"], None
-        if "ct" in f:
-            self._pending.pop("xy", None)
-            self.ct, self.xy = int(f["ct"]), None
-        # Picking a colour cancels a running effect, like the Hue app does.
-        if ("xy" in f or "ct" in f) and "effect" not in f and self.effect:
-            f["effect"] = 0
-        # Changing anything visible on a light that's off turns it on.
-        if "on" not in f and self.on is False and any(k in f for k in ("bri", "xy", "ct", "effect")):
-            f["on"] = True
-        if "effect" in f:
-            self.effect = int(f["effect"])
-        if "effect_speed" in f:
-            self.effect_speed = int(f["effect_speed"])
-        if "on" in f:
-            self.on = bool(f["on"])
-        if "bri" in f:
-            self.bri = P.clamp_bri(f["bri"])
-        if not self._pending:
-            self._pending_since = time.monotonic()
-        self._pending.update(f)
-        self.last_active = time.monotonic()
+    def _on_queued(self) -> None:
         if not self._hold.is_set():
             self.connect()
-        self._wake.set()
-        self._mgr.changed()
 
-    def capture(self) -> dict:
-        return {"on": self.on, "bri": self.bri, "xy": list(self.xy) if self.xy else None, "ct": self.ct,
-                "effect": self.effect}
-
-    def restore(self, s: dict, transition: int = 6) -> None:
-        f: dict = {"transition": transition}
-        if s.get("bri"):
-            f["bri"] = s["bri"]
-        if s.get("xy"):
-            f["xy"] = tuple(s["xy"])
-        elif s.get("ct"):
-            f["ct"] = s["ct"]
-        if s.get("effect"):
-            f["effect"] = s["effect"]
-        if s.get("on") is not None:
-            f["on"] = s["on"]
-        self.set(**f)
+    def _adjust(self, f: dict) -> None:
+        if isinstance(f.get("effect"), str):
+            name = f["effect"].lower()
+            if name not in P.EFFECTS:
+                raise ValueError(f"unknown effect {name!r}")
+            f["effect"] = P.EFFECTS[name]
+        super()._adjust(f)
 
     async def rename(self, name: str) -> None:
         name = name.strip()[:32]
@@ -181,48 +109,6 @@ class HueLight:
         self.name = name
         self._mgr.save()
         self._mgr.changed()
-
-    def write_rate(self, window: float = 2.0) -> float:
-        now = time.monotonic()
-        return sum(1 for t in self._write_times if now - t < window) / window
-
-    def snapshot(self) -> dict:
-        if self.xy:
-            mode, rgb = "xy", P.xy_to_rgb(*self.xy)
-        elif self.ct:
-            mode, rgb = "ct", P.kelvin_to_rgb(P.mireds_to_kelvin(self.ct))
-        else:
-            mode, rgb = None, (255, 200, 140)
-        return {
-            "address": self.address,
-            "name": self.name,
-            "model": self.model,
-            "firmware": self.firmware,
-            "status": self.status,
-            "error": self.error,
-            "on": self.on,
-            "bri": self.bri,
-            "ct": self.ct,
-            "kelvin": P.mireds_to_kelvin(self.ct) if self.ct else None,
-            "xy": list(self.xy) if self.xy else None,
-            "mode": mode,
-            "rgb": list(rgb),
-            "effect": P.EFFECT_NAMES.get(self.effect, str(self.effect)),
-            "effect_speed": self.effect_speed,
-            "write_rate": round(self.write_rate(), 1),
-            "write_ms": round(self.last_write_ms, 1) if self.last_write_ms is not None else None,
-        }
-
-    # ------------------------------------------------------------ internals
-
-    def _set_status(self, status: str) -> None:
-        if status != self.status:
-            self.status = status
-            if status == "connected":
-                self._connected.set()
-            else:
-                self._connected.clear()
-            self._mgr.changed()
 
     async def _supervise(self) -> None:
         backoff = 2.0
@@ -267,7 +153,10 @@ class HueLight:
             if self._use_cache:
                 self._use_cache = False  # empty cache: next attempt does a real discovery
                 raise LightUnavailable("no cached GATT table, retrying with discovery")
-            raise LightUnavailable("light service missing")
+            raise LightUnavailable(
+                "light controls locked: the Hue app may be updating its firmware, or it lost "
+                "this PC's pairing (make it discoverable and use Add light > Re-pair)"
+            )
         return client
 
     async def _session(self) -> None:
@@ -396,10 +285,10 @@ class HueLight:
             cmd, self._pending = self._pending, {}
             t0 = time.perf_counter()
             await self._send(c, cmd)
-            self.last_write_ms = (time.perf_counter() - t0) * 1000
-            self._write_times.append(time.monotonic())
+            self._record_write(t0)
 
     async def _send(self, c: BleakClient, cmd: dict) -> None:
+        cmd = {k: v for k, v in cmd.items() if k != "rgb"}  # the bulb speaks xy
         if cmd.get("effect") == 0 and ("xy" in cmd or "ct" in cmd) and self._tlv_ok:
             # In one packet the bulb applies "effect off" after the colour and snaps back
             # to the effect's colour, so stop the effect first.

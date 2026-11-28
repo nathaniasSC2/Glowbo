@@ -141,6 +141,9 @@ class MoodSync:
                 self._t += (now - last) * self.opts["speed"]
                 last = now
                 mood = MOODS[self.opts["mood"]]
+                if self.mgr.overlay:  # a cue has the room; keep time moving, send nothing
+                    await asyncio.sleep(0.1)
+                    continue
 
                 dim = 1.0
                 if self.opts["sleep_min"] and self._sleep_started:
@@ -168,7 +171,7 @@ class MoodSync:
                         continue  # no visible change: leave the radio alone
                     self._sent[light.address] = (xy, bri)
                     trans = round(CROSSFADE_S * 10) if fading else (0 if sharp else glide)
-                    light.set(xy=xy, bri=bri, transition=trans)
+                    light.set(xy=xy, rgb=rgb, bri=bri, transition=trans)
                 self.mgr.changed()
                 await asyncio.sleep(1.0 / mood.rate)
         except asyncio.CancelledError:

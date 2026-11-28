@@ -25,6 +25,7 @@ if ($LASTEXITCODE) { throw "mood check failed" }
     --icon "$root\tray\glowbo.ico" `
     --add-data "$root\glowbo\web;glowbo\web" `
     --collect-all soundcard --collect-submodules bleak --collect-submodules winrt `
+    --collect-submodules zeroconf --collect-submodules openrgb `
     packaging\engine_entry.py
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 

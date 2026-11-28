@@ -11,6 +11,19 @@ Dev setup, testing without bulbs, adding moods and releases are all in
 [CONTRIBUTING.md](CONTRIBUTING.md). Never run flashing or fast-changing tests on real
 bulbs without asking the person in the room first.
 
+## Lights and cues
+
+- Every light implements `devices/base.py`. Hue Bluetooth is `HueLight` in `light.py`;
+  network kinds are `NetLight` subclasses registered in `devices/__init__.py:NET_KINDS`.
+- Commands are canonical: `bri` is 1–254, `ct` is mireds, `transition` is in 100 ms
+  units, colour comes as `xy` plus `rgb`. Each backend converts to its own units.
+- Each backend declares `max_rate`; the latest-wins queue drops frames above it.
+- `tools/test_backends.py` runs every backend against `tools/fake_lights.py`. Keep it
+  green and extend it with each new backend.
+- Cues (`cues.py`) set `mgr.overlay` while playing. Screen, music and mood syncs hold
+  their frames during a cue, then `mgr.resync()` forces their next frame out. With no
+  sync running, a cue restores each light's captured state. Queued duplicates merge.
+
 ## Gotchas (all hit for real)
 
 - **One BLE link per bulb, mostly.** While the phone's Hue app holds a bulb, the PC may

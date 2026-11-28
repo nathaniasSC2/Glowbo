@@ -71,6 +71,26 @@
     </div>
     <div class="small muted stats" id="moodStats"></div>
   </section>
+
+  <section class="card cues" id="cues">
+    <div class="row wrap">
+      <div class="grow">
+        <h2>Stream cues <span class="live-pill">playing</span></h2>
+        <p class="muted">Camera-bright moments any app can trigger with a URL: subs, donos, raids, a nuke.
+          They play over whatever's running, then hand the room back. Hover a cue to preview it here;
+          <b>Test</b> plays it on your lights.</p>
+      </div>
+    </div>
+    <div class="cue-grid" id="cueGrid"><div class="muted small">Loading cues…</div></div>
+    <div class="cue-howto small">
+      <div class="url-row"><span class="muted">Trigger URL</span><code id="cueUrl"></code><button class="ghost" id="cueCopy">Copy</button></div>
+      <div class="muted">Streamer.bot: a <b>Fetch URL</b> sub-action. Stream Deck: a <b>Website</b> action set to
+        "GET request in background". Scripts and game integrations: <code>POST /api/cue {"cue": "nuke"}</code>.
+        Options: <code>?color=ff00ff&amp;times=4&amp;intensity=0.8&amp;lights=all</code>. Names like
+        <code>subscribe</code>, <code>donation</code>, <code>cheer</code> and <code>victory</code> work too.</div>
+    </div>
+    <div class="small muted stats" id="cueStats"></div>
+  </section>
  </div>
 
  <aside class="col-side">
@@ -158,6 +178,12 @@
       </select>
     </div>
     <div class="set-row">
+      <div class="grow"><b>API key</b><div class="small muted">Optional. When set, the HTTP API and cue URLs need
+        <code>?key=…</code>. Glowbo only listens on this PC (and your tailnet if you published it).</div></div>
+      <input id="apiKey" type="password" placeholder="none" autocomplete="off">
+      <button id="apiKeySave" class="ghost">Save</button>
+    </div>
+    <div class="set-row">
       <div class="grow"><b>Quit Glowbo</b><div class="small muted">Stops the background app and releases the lights.</div></div>
       <button id="quitBtn" class="ghost danger">Quit</button>
     </div>
@@ -167,13 +193,27 @@
 </main>
 
 <dialog id="addDlg">
-  <h2>Add a light</h2>
-  <ol class="steps">
-    <li>On your phone: Hue app → Settings → Voice assistants → Amazon Alexa → <b>Make discoverable</b>.</li>
-    <li>Close the Hue app so it lets go of the bulbs.</li>
-    <li>Scan, then pair the light.</li>
-  </ol>
+  <h2>Add lights</h2>
+  <p class="muted small">Scan finds Hue Bluetooth bulbs plus WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge,
+    Home Assistant and OpenRGB on your network. Some need a button press or a token first, and Glowbo tells you which.</p>
+  <details class="hint-box"><summary>Pairing a Hue Bluetooth bulb</summary>
+    <ol class="steps">
+      <li>On your phone: Hue app → Settings → Voice assistants → Amazon Alexa → <b>Make discoverable</b>.</li>
+      <li>Close the Hue app so it lets go of the bulbs.</li>
+      <li>Scan, then pair the light.</li>
+    </ol>
+  </details>
   <div id="scanList" class="scan-list"></div>
+  <div class="manual">
+    <div class="sub-label">Or add by address</div>
+    <div class="manual-row">
+      <select id="manKind" aria-label="Kind of light"></select>
+      <input id="manHost" placeholder="192.168.1.50" aria-label="Address">
+      <input id="manToken" placeholder="Long-lived access token" aria-label="Access token" hidden>
+      <button id="manAdd" class="ghost">Add</button>
+    </div>
+    <div class="small muted" id="manHint"></div>
+  </div>
   <div class="row end">
     <button id="closeDlg" class="ghost">Close</button>
     <button id="scanBtn" class="primary">Scan</button>

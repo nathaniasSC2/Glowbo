@@ -242,6 +242,23 @@ label.inline { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .palette .bar-sw { width: 54px; height: 18px; border-radius: 99px; background: var(--g); }
 .palette.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--panel2)); }
 
+/* ------------------------------------------------------------ kinds, add dialog */
+.kind-badge {
+  display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
+  line-height: 17px; color: var(--muted); background: var(--panel3); border: 1px solid var(--line); white-space: nowrap;
+}
+.kind-badge:empty { display: none; }
+.fx-select { width: 100%; }
+.scan-row .hint { color: color-mix(in srgb, var(--accent2) 80%, var(--text)); margin-top: 3px; }
+.scan-row .tok { width: 100%; margin-top: 6px; }
+.scan-row b { margin-right: 2px; }
+.hint-box { margin: 10px 0 12px; }
+.hint-box summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.manual { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+.manual-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.manual-row input { flex: 1; min-width: 150px; }
+#manHint { margin-top: 6px; }
+
 /* ------------------------------------------------------------ moods */
 .moods.running .live-pill { display: inline-block; }
 .moods.running { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
@@ -276,6 +293,28 @@ label.inline { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .mood-controls { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 18px; margin-top: 16px; }
 .mood-controls label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .mood-controls output { color: var(--text); }
+
+/* ------------------------------------------------------------ cues */
+.cues.running .live-pill { display: inline-block; }
+.cues.running { border-color: color-mix(in srgb, var(--accent2) 45%, var(--line)); }
+.cue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+.cue-card { display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: var(--panel2);
+  border: 1px solid var(--line); transition: border-color .2s, box-shadow .2s; }
+.cue-card:hover { border-color: color-mix(in srgb, var(--accent2) 45%, var(--line)); }
+.cue-card.active { border-color: var(--accent2); box-shadow: 0 0 0 1px var(--accent2), 0 0 30px -10px var(--accent2); }
+.cue-sw { position: relative; height: 62px; background: #07070b; }
+.cue-text { display: grid; gap: 3px; padding: 9px 12px 4px; }
+.cue-text b { font-size: 14px; }
+.cue-text span { font-size: 12px; color: var(--muted); line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cue-actions { display: flex; gap: 6px; padding: 6px 10px 10px; }
+.cue-actions button { padding: 4px 10px; font-size: 12.5px; }
+.cue-howto { display: grid; gap: 6px; margin-top: 14px; }
+.cue-howto code, .set-row code { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px;
+  font-size: 12px; word-break: break-all; }
+.url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.url-row button { padding: 3px 10px; font-size: 12.5px; }
+#apiKey { width: 160px; }
 
 /* ------------------------------------------------------------ schedule */
 .rules { display: grid; gap: 8px; margin-top: 12px; }

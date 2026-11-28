@@ -175,7 +175,7 @@ class ScreenSync:
                 self.opts[k] = cast(min(hi, max(lo, cast(v))))
         for addr, z in (zones or {}).items():
             if z in ZONES:
-                self.zones[addr.upper()] = z
+                self.zones[addr] = z
         if save and (opts or zones):
             self.mgr.save()
         self.mgr.changed()
@@ -257,7 +257,7 @@ class ScreenSync:
         self.mgr.changed()
 
     def _on_frame(self, colors: dict, capture_ms: float) -> None:
-        if not self.running:
+        if not self.running or self.mgr.overlay:  # a cue has the room
             return
         self.capture_ms = capture_ms
         self._frames.append(time.monotonic())

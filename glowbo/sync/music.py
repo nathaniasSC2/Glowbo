@@ -171,7 +171,7 @@ class MusicSync:
                 self.opts[k] = cast(min(hi, max(lo, cast(v))))
         for addr, b in (bands or {}).items():
             if b in BANDS:
-                self.bands[addr.upper()] = b
+                self.bands[addr] = b
         if save and (opts or bands):
             self.mgr.save()
         self.mgr.changed()
@@ -235,7 +235,7 @@ class MusicSync:
         return xy
 
     def _on_audio(self, feat: dict) -> None:
-        if not self.running:
+        if not self.running or self.mgr.overlay:  # a cue has the room
             return
         now = time.monotonic()
         dt, self._last_t = now - self._last_t, now
@@ -278,5 +278,5 @@ class MusicSync:
             if last and not beat and last[0] == xy and abs(last[1] - bri) < 2:
                 continue
             self._sent[addr] = (xy, bri)
-            light.set(xy=xy, bri=bri, transition=trans)
+            light.set(xy=xy, rgb=rgb, bri=bri, transition=trans)
         self.mgr.changed()

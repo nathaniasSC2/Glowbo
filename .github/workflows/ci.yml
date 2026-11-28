@@ -19,5 +19,7 @@ jobs:
         run: python -m compileall -q glowbo tools packaging
       - name: Mood check
         run: python tools/check_moods.py 60
+      - name: Backends vs fake lights
+        run: python tools/test_backends.py
       - name: Tray (clippy)
         run: cargo clippy --release --manifest-path tray/Cargo.toml -- -D warnings
