@@ -13,6 +13,7 @@ from pathlib import Path
 
 import aiohttp
 from bleak import BleakClient, BleakScanner
+from bleak.backends.device import BLEDevice
 
 from . import protocol as P
 from . import winstartup
@@ -283,6 +284,11 @@ class Manager:
         if existing:
             existing.release()
             await asyncio.sleep(1)
+            # Re-pair: Windows keeps its half of a pairing the bulb has forgotten, and then
+            # pair() is a no-op. Drop the stale Windows bond first (needs the bulb discoverable).
+            with contextlib.suppress(Exception):
+                await BleakClient(BLEDevice(address, existing.name, None)).unpair()
+                log.info("removed the old Windows pairing for %s", existing.name)
         async with self.radio_lock:
             dev = await BleakScanner.find_device_by_address(address, timeout=10.0)
             if dev is None:
