@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glowbo</title>
+<meta name="theme-color" content="#08080c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Glowbo">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23a78bfa'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='13' fill='url(%23g)'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="orb"></span><span>Glowbo</span></div>
+  <div class="conn" id="conn">Connecting…</div>
+  <div class="bar-actions">
+    <button id="holdBtn" class="ghost" title="Disconnect so the phone app can control the bulbs. Using any control here reconnects.">Release to phone</button>
+    <button id="addBtn" class="primary">Add light</button>
+  </div>
+</header>
+
+<main>
+ <div class="col-main">
+  <section class="card master">
+    <div class="row">
+      <button class="pwr" id="allPwr" aria-label="All lights on or off"></button>
+      <div class="grow">
+        <div class="label">All lights</div>
+        <input type="range" id="allBri" class="bri" min="1" max="254" aria-label="All lights brightness">
+      </div>
+    </div>
+    <div class="scenes" id="scenes"></div>
+  </section>
+
+  <div id="empty" class="card empty" hidden>
+    <h2>No lights yet</h2>
+    <p class="muted">Use <b>Add light</b> to pair a Hue Bluetooth bulb with this PC.</p>
+  </div>
+
+  <section id="lights" class="lights"></section>
+
+  <section class="card moods" id="moods">
+    <div class="row wrap">
+      <div class="grow">
+        <h2>Moods <span class="live-pill">playing</span></h2>
+        <p class="muted" id="moodBlurb">Fifty slow, smooth scenes to chill out to. Previews play here, not on your lights. Click one to play it.</p>
+      </div>
+      <div class="mood-actions">
+        <button id="moodStop" class="ghost" hidden>Stop</button>
+        <button id="moodSurprise" class="primary">Surprise me</button>
+      </div>
+    </div>
+    <div class="mood-cats" id="moodCats"></div>
+    <div class="mood-grid" id="moodGrid"><div class="muted small">Loading moods…</div></div>
+    <div class="mood-controls">
+      <label><span>Speed <output id="moSpeedVal"></output></span><input type="range" id="moSpeed" min="0.25" max="3" step="0.05"></label>
+      <label><span>Brightness <output id="moBriVal"></output></span><input type="range" id="moBri" min="0.15" max="1" step="0.01"></label>
+      <label>Shuffle<select id="moShuffle">
+        <option value="0">Off</option><option value="5">Every 5 min</option><option value="10">Every 10 min</option>
+        <option value="20">Every 20 min</option><option value="30">Every 30 min</option><option value="60">Every hour</option>
+      </select></label>
+      <label>Sleep timer<select id="moSleep">
+        <option value="0">Off</option><option value="15">15 min</option><option value="30">30 min</option>
+        <option value="45">45 min</option><option value="60">1 hour</option><option value="90">90 min</option>
+      </select></label>
+    </div>
+    <div class="small muted stats" id="moodStats"></div>
+  </section>
+ </div>
+
+ <aside class="col-side">
+  <section class="card sync" id="sync">
+    <div class="row wrap">
+      <div class="grow">
+        <h2>Sync <span class="live-pill" id="livePill">live</span></h2>
+        <p class="muted" id="syncBlurb">Let the room follow your screen or your music, or play a mood.</p>
+      </div>
+      <div class="seg big" id="syncMode">
+        <button data-mode="off">Off</button>
+        <button data-mode="screen">Screen</button>
+        <button data-mode="music">Music</button>
+        <button data-mode="mood">Mood</button>
+      </div>
+    </div>
+
+    <div class="sync-tabs">
+      <button data-st="screen" class="active">Screen settings</button>
+      <button data-st="music">Music settings</button>
+    </div>
+
+    <div class="sync-pane" data-sp="screen">
+      <div class="sync-grid">
+        <label>Display<select id="scMonitor"></select></label>
+        <label><span>Speed <output id="scFpsVal"></output></span><input type="range" id="scFps" min="4" max="30" step="1"></label>
+        <label>Brightness boost<input type="range" id="scIntensity" min="0.3" max="2.5" step="0.05"></label>
+        <label>Saturation<input type="range" id="scSat" min="0.6" max="2.2" step="0.05"></label>
+        <label>Smoothing<input type="range" id="scSmooth" min="0" max="0.9" step="0.05"></label>
+      </div>
+      <div class="sub-label">Which part of the screen each light follows</div>
+      <div class="assign" id="zones"></div>
+      <div class="small muted stats" id="scStats"></div>
+    </div>
+
+    <div class="sync-pane" data-sp="music" hidden>
+      <div class="meters" id="meters">
+        <div class="meter" data-band="bass"><i></i><span>Bass</span></div>
+        <div class="meter" data-band="mid"><i></i><span>Mid</span></div>
+        <div class="meter" data-band="treble"><i></i><span>Treble</span></div>
+        <div class="beat-dot" id="beatDot" title="Beat"></div>
+      </div>
+      <div class="sub-label">Style</div>
+      <div class="seg" id="muStyle">
+        <button data-v="beat">Beat jump</button>
+        <button data-v="pulse">Bass pulse</button>
+        <button data-v="spectrum">Spectrum</button>
+      </div>
+      <div class="sub-label">Colors</div>
+      <div class="palettes" id="muPalettes"></div>
+      <div class="sync-grid">
+        <label>Beat sensitivity<input type="range" id="muSens" min="0.3" max="3" step="0.05"></label>
+        <label>Color drift<input type="range" id="muSpeed" min="0.1" max="4" step="0.1"></label>
+        <label>Min brightness<input type="range" id="muMin" min="1" max="150" step="1"></label>
+        <label>Max brightness<input type="range" id="muMax" min="20" max="254" step="1"></label>
+      </div>
+      <div class="sub-label">Which band each light follows (Spectrum style)</div>
+      <div class="assign" id="bands"></div>
+      <div class="small muted stats" id="muStats"></div>
+    </div>
+  </section>
+
+  <section class="card" id="schedule">
+    <div class="row">
+      <div class="grow">
+        <h2>Schedule</h2>
+        <p class="muted">Rules run while Glowbo is running. Turn on <b>Start with Windows</b> below so they keep working.</p>
+      </div>
+      <button id="addRule" class="ghost">Add rule</button>
+    </div>
+    <div id="rules" class="rules"></div>
+  </section>
+
+  <section class="card settings">
+    <h2>Settings</h2>
+    <div class="set-row">
+      <div class="grow"><b>Start with Windows</b><div class="small muted">Runs quietly in the background at login so schedules fire.</div></div>
+      <label class="switch"><input type="checkbox" id="startup"><span></span></label>
+    </div>
+    <div class="set-row">
+      <div class="grow"><b>Hand lights back to the phone when idle</b><div class="small muted">Hue bulbs take one Bluetooth connection at a time. After this long without changes, Glowbo lets go so the Hue app works. Anything you do here reconnects.</div></div>
+      <select id="idleRelease">
+        <option value="0">Never</option><option value="5">5 min</option><option value="15">15 min</option>
+        <option value="30">30 min</option><option value="60">1 hour</option>
+      </select>
+    </div>
+    <div class="set-row">
+      <div class="grow"><b>Quit Glowbo</b><div class="small muted">Stops the background app and releases the lights.</div></div>
+      <button id="quitBtn" class="ghost danger">Quit</button>
+    </div>
+  </section>
+ </aside>
+  <footer class="small muted">Glowbo · local only · <span id="apiHint">API: POST /api/command</span></footer>
+</main>
+
+<dialog id="addDlg">
+  <h2>Add a light</h2>
+  <ol class="steps">
+    <li>On your phone: Hue app → Settings → Voice assistants → Amazon Alexa → <b>Make discoverable</b>.</li>
+    <li>Close the Hue app so it lets go of the bulbs.</li>
+    <li>Scan, then pair the light.</li>
+  </ol>
+  <div id="scanList" class="scan-list"></div>
+  <div class="row end">
+    <button id="closeDlg" class="ghost">Close</button>
+    <button id="scanBtn" class="primary">Scan</button>
+  </div>
+</dialog>
+
+<dialog id="ruleDlg">
+  <h2 id="ruleTitle">Rule</h2>
+  <form id="ruleForm" method="dialog" class="rule-form">
+    <label>Name<input name="name" required maxlength="60"></label>
+    <div class="two">
+      <label>Time<input name="time" type="time" required></label>
+      <label>Action<select name="action"><option value="off">Turn off</option><option value="on">Turn on</option></select></label>
+    </div>
+    <div class="days" id="ruleDays"></div>
+    <label>Fade (minutes)<input name="fade_min" type="number" min="0" max="100" step="0.5"></label>
+    <div class="on-only">
+      <label class="check"><input type="checkbox" name="only_if_auto_off"> Only bring back lights an "off" rule switched off (restores their exact color)</label>
+      <div class="two">
+        <label>Color temperature (K)<input name="kelvin" type="number" min="2000" max="6500" step="100"></label>
+        <label>Brightness (1-254)<input name="bri" type="number" min="1" max="254"></label>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
+    <div class="row end">
+      <button type="button" id="ruleDelete" class="ghost danger">Delete</button>
+      <span class="grow"></span>
+      <button type="button" id="ruleCancel" class="ghost">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

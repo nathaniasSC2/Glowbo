@@ -1,0 +1,45 @@
+# Glowbo: notes for AI assistants (and humans)
+
+Glowbo controls Philips Hue **Bluetooth** bulbs from a Windows PC with no bridge. There
+are two parts:
+- the Python engine (`glowbo/`), which does BLE, sync, moods, schedules and the HTTP/WS
+  API on 127.0.0.1:8137;
+- the Rust tray (`tray/`), which shows a tray icon, a WebView2 window, and starts and
+  supervises the engine. 127.0.0.1:8138 is its single-instance lock.
+
+Dev setup, testing without bulbs, adding moods and releases are all in
+[CONTRIBUTING.md](CONTRIBUTING.md). Never run flashing or fast-changing tests on real
+bulbs without asking the person in the room first.
+
+## Gotchas (all hit for real)
+
+- **One BLE link per bulb, mostly.** While the phone's Hue app holds a bulb, the PC may
+  not reach it, so idle bulbs are released (`settings.idle_release_min`) and any command
+  reconnects.
+- **Connect by address, not by scan** (`BLEDevice(addr, name, None)`). A bulb Windows
+  already holds a link to stops advertising.
+- **Use `use_cached_services=True`.** A fresh GATT discovery on Windows sometimes hangs
+  for 20 s, or comes back "access denied" on every service. The cache connects in about
+  2 s; fall back to discovery only if the cache is empty.
+- **"Access denied" or "light service missing"** with only 1800/1801/180a visible means
+  the bulb won't accept the encrypted link. Either the Hue app is mid firmware update
+  (wait for it), or the bulb dropped this PC's pairing. In that case unpair on Windows
+  and pair again while the bulb is discoverable.
+- **Pairing:** `client.pair()` only works while the bulb is discoverable (Hue app →
+  Settings → Voice assistants → Alexa → Make discoverable).
+- **Effect off plus a colour in one TLV packet:** the bulb applies effect-off last and
+  snaps back to the effect's colour. Send `effect=0` alone first (`light._send`).
+- **soundcard and COM:** its first import calls `CoInitializeEx` and raises if COM is
+  already initialised on that thread. Import it fresh on the listener thread, and only
+  call `CoInitializeEx` by hand on later runs.
+- **DXGI vtable indices** in `capture.py` come from the SDK headers:
+  - ID3D11DeviceContext: Map 14, Unmap 15, CopySubresourceRegion 46, GenerateMips 54;
+  - IDXGIOutput1::DuplicateOutput 22;
+  - IDXGIOutputDuplication: AcquireNextFrame 8, ReleaseFrame 14.
+- **aiohttp waits up to 60 s for open handlers on shutdown**, and every open UI is a
+  websocket. `close_sockets` plus `shutdown_timeout=3` keep Quit instant.
+- **WebView2 multiplies pages by the Windows Accessibility text size**, on top of
+  monitor scaling. The tray zooms the page to the window width instead (`fit_zoom`,
+  `DESIGN_WIDTH`).
+- **Schedules only fire while the engine runs.** Bulb-side timers (an unexplored GATT
+  service) would make them work with the PC off.
