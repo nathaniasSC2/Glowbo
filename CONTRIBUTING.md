@@ -55,6 +55,11 @@ custom `fn(t, i, n)`. Aurora and the Christmas pair are worked examples.
 Keep it calm. Shade, don't cut: far-apart colours already blend round the colour wheel,
 and `via=` (or `_via` in a custom fn) routes a transition through a chosen shade.
 
+Every mood can also react to music (`sync/mood.py`): the runner picks movements by the
+song's loudness (`Mv` energies matter here) and layers band pulses, beat swells and
+hi-hat glints over the frame. `tools/check_music_moods.py` plays a synthetic song into
+it, with no sound card and no bulbs.
+
 Then run the offline check, which needs no bulbs:
 
 ```powershell

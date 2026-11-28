@@ -23,6 +23,9 @@ bulbs without asking the person in the room first.
 - Moods (`moods.py`) are a theme plus a score of movements (`Mv`), arranged by style or
   hand-written. The rule is never jarring: `tools/check_moods.py` fails any score whose
   pace beats its theme's, so run it after touching a mood or the arrangement code.
+- Any mood can react to music (`opts.music`): `sync/mood.py` shares music sync's
+  `AudioListener`, conducts the score by section loudness and layers beats over the
+  mood. `tools/check_music_moods.py` tests it with a synthetic song.
 - The engine saves what's playing (`resume` in config.json) and picks it back up after a
   restart within 10 minutes, so an update restart doesn't kill a mood or screen sync.
 - Cues (`cues.py`) set `mgr.overlay` while playing. Screen, music and mood syncs hold

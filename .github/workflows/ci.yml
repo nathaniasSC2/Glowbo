@@ -17,8 +17,10 @@ jobs:
         run: python -m pip install -q -r requirements.txt
       - name: Compile
         run: python -m compileall -q glowbo tools packaging
-      - name: Mood check
-        run: python tools/check_moods.py 60
+      - name: Mood check (every full score, pace vs theme)
+        run: python tools/check_moods.py
+      - name: Moods reacting to music (synthetic song)
+        run: python tools/check_music_moods.py
       - name: Backends vs fake lights
         run: python tools/test_backends.py
       - name: Tray (clippy)

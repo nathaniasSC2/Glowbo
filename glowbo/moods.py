@@ -333,6 +333,7 @@ class Mood:
     chroma: float = 0.19  # motion="hue": colourfulness in OKLCH
     tags: tuple[str, ...] = ()
     via: str = ""  # swap: the shade the two colours pass through (and linger on) on the way
+    accent: str = ""  # the colour music beats swell towards; "" = the sparkle's or the most vivid
     fn: object = field(default=None, repr=False)  # custom theme: fn(t, i, n) -> (rgb, level, sharp)
     style: str = ""  # arrangement style; "" = by category, "none" = play the theme as it is
     score: tuple | None = None  # hand-written movements; None = arranged by the style
@@ -467,6 +468,31 @@ class Mood:
         s = self._sections[k]
         return {"index": k + 1, "count": len(self._sections), "name": s.name,
                 "left_s": max(0, round(s.start + s.dur - u))}
+
+    def locate(self, t: float) -> tuple[int, float]:
+        """(movement index, seconds into it) at time t."""
+        u = t % self.loop
+        k = bisect_right(self._starts, u) - 1
+        return k, u - self._starts[k]
+
+    def section_frame(self, k: int, t: float, local: float, lap: int, i: int, n: int):
+        """One movement on its own, `local` seconds in: for a runner that picks the
+        movement itself (music conducting the score)."""
+        rgb, level, sharp = self._sections[k].play(t, local, lap, i, n)
+        return rgb, clamp(level, 0.01, 1.0), sharp
+
+    def section_energy(self, k: int) -> float:
+        s = self._sections[k]
+        return 0.5 * (s.e0 + s.e1)
+
+    def accent_rgb(self) -> tuple[int, int, int]:
+        """The colour a music beat swells towards."""
+        return hex_rgb(self.accent or (self.sparkle.color if self.sparkle and self.sparkle.shape == "glow"
+                                       else self._pick("vivid")))
+
+    def glint_rgb(self) -> tuple[int, int, int]:
+        """The colour of a quick glint on a hi-hat."""
+        return hex_rgb(self.sparkle.color if self.sparkle and self.sparkle.shape == "glow" else self._pick("light"))
 
     def start_time(self) -> float:
         """Where a fresh play starts: the top of the score on a random lap (it opens with
@@ -890,7 +916,7 @@ MOOD_LIST: list[Mood] = [
     Mood("holiday-lights", "Christmas Lights", "Seasonal",
          "Pure red and pure green that shade into each other through warm gold: an old string of bulbs, the whole "
          "room turning together, holly, poinsettia, a gold-lit chase and finale.",
-         rate=8, style="festive", score=(
+         rate=8, style="festive", accent="#ffb246", score=(
              Mv("Old String", 60, 0.55, fn=_xmas(10.0, 0.62)),
              Mv("Whole Room", 55, 0.6, voice="unison", fn=_xmas(11.0, 0.62)),
              Mv("Holly", 50, 0.55, fn=_holly),
@@ -900,7 +926,7 @@ MOOD_LIST: list[Mood] = [
          )),
     Mood("christmas-tree", "Christmas Tree", "Seasonal",
          "Breathing pine green with red, gold, blue and white ornaments, tinsel, a gold star and snow on the branches.",
-         rate=8, style="prism", score=(
+         rate=8, style="prism", accent="#ffc850", score=(
              Mv("Lights On", 70, 0.5, fn=_tree_lights),
              Mv("Tinsel", 50, 0.6, fn=_tree_tinsel),
              Mv("Ornaments", 55, 0.6, voice="canon", fn=_tree_busy),

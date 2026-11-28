@@ -89,9 +89,13 @@ class Analyzer:
         return {"levels": levels, "beat": beat, "rms": rms}
 
 
-class _Listener(threading.Thread):
-    def __init__(self, sync: MusicSync, loop: asyncio.AbstractEventLoop):
-        super().__init__(daemon=True, name="music-listener")
+class AudioListener(threading.Thread):
+    """Loopback capture plus analysis on its own thread. `sink` (music sync, or a mood
+    that reacts to music) provides sensitivity(), a `device` attribute, and the
+    _on_audio(features) / _on_error(message) callbacks, which run on the event loop."""
+
+    def __init__(self, sync, loop: asyncio.AbstractEventLoop):
+        super().__init__(daemon=True, name="audio-listener")
         self.sync = sync
         self.loop = loop
         self.stop_evt = threading.Event()
@@ -114,7 +118,7 @@ class _Listener(threading.Thread):
                 while not self.stop_evt.is_set():
                     data = rec.record(numframes=HOP)
                     mono = (data.mean(axis=1) if data.ndim == 2 else data).astype(np.float32)
-                    feat = analyzer.feed(mono, self.sync.opts["sensitivity"])
+                    feat = analyzer.feed(mono, self.sync.sensitivity())
                     self.loop.call_soon_threadsafe(self.sync._on_audio, feat)
         except Exception as e:  # noqa: BLE001
             log.exception("audio listener died")
@@ -143,7 +147,7 @@ class MusicSync:
         self.device: str | None = None
         self.levels = dict.fromkeys(BANDS, 0.0)
         self.beats = 0
-        self._thread: _Listener | None = None
+        self._thread: AudioListener | None = None
         self._env: dict[str, float] = {}
         self._sent: dict[str, tuple] = {}
         self._idx = 0
@@ -176,6 +180,9 @@ class MusicSync:
             self.mgr.save()
         self.mgr.changed()
 
+    def sensitivity(self) -> float:
+        return self.opts["sensitivity"]
+
     def band_map(self) -> dict[str, str]:
         addrs = list(self.mgr.lights)
         auto = AUTO_BANDS.get(len(addrs), AUTO_BANDS[3])
@@ -204,7 +211,7 @@ class MusicSync:
         self._sent.clear()
         self.running = True
         self._last_t = time.monotonic()
-        self._thread = _Listener(self, asyncio.get_running_loop())
+        self._thread = AudioListener(self, asyncio.get_running_loop())
         self._thread.start()
         log.info("music sync started %s", self.opts)
         self.mgr.changed()

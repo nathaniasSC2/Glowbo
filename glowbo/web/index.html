@@ -58,6 +58,9 @@
     <div class="mood-cats" id="moodCats"></div>
     <div class="mood-grid" id="moodGrid"><div class="muted small">Loading moods…</div></div>
     <div class="mood-controls">
+      <label title="The mood listens to whatever your PC plays and the music conducts it: the song's loud parts pick the big movements, beats swell the room in the mood's own colours.">React to music<select id="moMusic">
+        <option value="off">Off</option><option value="subtle">Subtle</option><option value="groove">Groove</option><option value="party">Party</option>
+      </select></label>
       <label><span>Speed <output id="moSpeedVal"></output></span><input type="range" id="moSpeed" min="0.25" max="3" step="0.05"></label>
       <label><span>Brightness <output id="moBriVal"></output></span><input type="range" id="moBri" min="0.15" max="1" step="0.01"></label>
       <label>Shuffle<select id="moShuffle">

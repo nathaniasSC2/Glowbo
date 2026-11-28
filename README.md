@@ -32,7 +32,13 @@ tray, and your phone can use it too.
   - swells and comets accent the phrase.
   Nothing is jarring: colours far apart on the wheel shade round it (pink to cyan
   through violet) instead of through grey, and an offline check holds every score to
-  its theme's pace. Includes Surprise me, a crossfading shuffle, a sleep timer, and
+  its theme's pace.
+- **React to music, in any mood.** Subtle, Groove or Party turns a mood into a themed
+  music session. The song conducts the score: its quiet passages drift into the calm
+  movements and choruses bloom into the big ones, landing the change on a beat. Each
+  light breathes with its band, beats swell the room towards the mood's accent
+  colour, and hi-hats leave a glint. It stays the mood's colours and choreography, and
+  after a few seconds of silence the mood plays on by itself. Includes Surprise me, a crossfading shuffle, a sleep timer, and
   breathing guides (4·7·8 and box breathing).
 - **Stream cues.** Camera-bright light moments that any app can trigger with a URL:
   - the cues: sub, follow, donation, bits, raid, hype train, victory, defeat, a
@@ -149,7 +155,7 @@ curl.exe -X POST http://127.0.0.1:8137/api/command -H "Content-Type: application
 |---|---|
 | `set` | `ids` (`"all"` or bulb addresses), `on`, `bri` 1-254, `rgb` `[r,g,b]`, `xy`, `kelvin`, `effect`, `effect_speed`, `transition_ms` |
 | `sync` | `mode`: `screen` / `music` / `mood` / `off`, `restore` |
-| `mood` | `id` or `surprise: true`, `opts` (`speed`, `brightness`, `shuffle_min`, `sleep_min`). `GET /api/moods` lists them |
+| `mood` | `id` or `surprise: true`, `opts` (`speed`, `brightness`, `shuffle_min`, `sleep_min`, `music`: `off` / `subtle` / `groove` / `party`). `GET /api/moods` lists them |
 | `screen` | `opts` (`monitor`, `fps`, `intensity`, `saturation`, `smoothing`, `min_bri`), `zones` |
 | `music` | `opts` (`style`, `palette`, `sensitivity`, `min_bri`, `max_bri`, `speed`), `bands` |
 | `rule_save` / `rule_delete` / `rule_run` | schedules |

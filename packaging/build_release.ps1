@@ -17,8 +17,10 @@ $py = "$venv\Scripts\python.exe"
 & $py -m pip install -q --disable-pip-version-check -r requirements.txt pyinstaller
 if ($LASTEXITCODE) { throw "pip install failed" }
 
-& $py tools\check_moods.py 60
+& $py tools\check_moods.py
 if ($LASTEXITCODE) { throw "mood check failed" }
+& $py tools\check_music_moods.py
+if ($LASTEXITCODE) { throw "music mood check failed" }
 
 & $py -m PyInstaller --noconfirm --clean --windowed --name glowbo-engine `
     --distpath build\pyi --workpath build\pyi-work --specpath build `

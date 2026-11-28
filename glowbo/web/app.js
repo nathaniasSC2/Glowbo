@@ -598,9 +598,17 @@ function renderMoods() {
   setVal($('#moBri'), mo.opts.brightness); $('#moBriVal').textContent = `${Math.round(mo.opts.brightness * 100)}%`;
   setVal($('#moShuffle'), String(mo.opts.shuffle_min));
   setVal($('#moSleep'), String(mo.opts.sleep_min));
+  setVal($('#moMusic'), mo.opts.music || 'off');
+  const mu = mo.music || {};
+  $('#moMusic').disabled = mu.available === false;
+  $('#moMusic').title = mu.available === false ? 'Breathing guides keep their own pace.' : '';
   const bits = [];
   if (playing) bits.push(`Playing ${mo.current.name}`);
   if (playing && mo.movement) bits.push(`${roman(mo.movement.index)}. ${mo.movement.name} (${mo.movement.index} of ${mo.movement.count})`);
+  if (playing && mu.listening && mu.available !== false) {
+    bits.push(mu.hearing ? (mo.movement && mo.movement.conducted ? 'the music is conducting' : 'dancing to the music')
+      : 'listening for music');
+  }
   if (playing && mo.shuffle_in_s != null) bits.push(`next mood in ${fmtMin(mo.shuffle_in_s)}`);
   if (playing && mo.sleep_left_s != null) bits.push(`lights off in ${fmtMin(mo.sleep_left_s)}`);
   if (mo.error) bits.push(`Stopped: ${mo.error}`);
@@ -619,6 +627,7 @@ function wireMoods() {
   bind('#moBri', 'brightness');
   bind('#moShuffle', 'shuffle_min');
   bind('#moSleep', 'sleep_min');
+  bind('#moMusic', 'music', false);
 }
 
 /* ------------------------------------------------------------ cues */
