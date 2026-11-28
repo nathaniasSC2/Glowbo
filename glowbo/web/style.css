@@ -172,6 +172,8 @@ input.kelvin { --track: linear-gradient(90deg, #ff8a2a, #ffc68a 25%, #fff1e2 55%
 .dot.connected { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .dot.connecting { background: var(--warn); animation: pulse 1s infinite alternate; }
 .dot.offline { background: var(--bad); }
+.dot.locked { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.light .status-text { white-space: normal; }
 .dot.released { background: #6b7280; }
 @keyframes pulse { to { opacity: .3; } }
 .more { padding: 6px 10px; font-size: 18px; line-height: 1; letter-spacing: 1px; }

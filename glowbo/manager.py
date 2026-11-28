@@ -76,6 +76,7 @@ class Manager:
             if kind == "hue-ble":
                 addr = e["address"].upper()
                 self.lights[addr] = HueLight(addr, e.get("name") or addr, self, model=e.get("model"))
+                self.lights[addr].firmware = e.get("firmware")
             elif kind in NET_KINDS:
                 light = create_device(self, e)
                 self.lights[light.address] = light
@@ -93,7 +94,8 @@ class Manager:
             return
         data = {
             "lights": [l.config() if isinstance(l, NetLight) else
-                       {"kind": "hue-ble", "address": l.address, "name": l.name, "model": l.model}
+                       {"kind": "hue-ble", "address": l.address, "name": l.name, "model": l.model,
+                        "firmware": l.firmware}
                        for l in self.lights.values()] + self._unknown,
             "settings": self.settings,
             "screen": self.screen.dump(),

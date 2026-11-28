@@ -126,6 +126,7 @@ function makeCard(l) {
       <button data-act="rename">Rename</button>
       <button data-act="reconnect">Reconnect</button>
       <button data-act="release">Release to phone</button>
+      <button data-act="repair">Re-pair…</button>
       <button data-act="forget" class="danger">Forget</button>
     </div>
     <input type="range" class="bri" min="1" max="254" aria-label="Brightness">
@@ -202,6 +203,15 @@ function makeCard(l) {
   c.name.ondblclick = () => rename(id);
   $('[data-act=reconnect]', el).onclick = () => { c.menu.hidden = true; send({ type: 'reconnect', ids }); };
   $('[data-act=release]', el).onclick = () => { c.menu.hidden = true; send({ type: 'release', ids }); };
+  $('[data-act=repair]', el).onclick = () => {
+    c.menu.hidden = true;
+    const L = light(id);
+    if (confirm(`Re-pair ${L ? L.name : id}?\n\n1. On your phone: Hue app → Settings → Voice assistants → Amazon Alexa → Make discoverable\n` +
+      '2. Close the Hue app\n3. Click OK within a minute\n\nGlowbo drops the old pairing and pairs fresh. Needed after some Hue firmware updates.')) {
+      send({ type: 'pair', address: id });
+      toast(`Re-pairing ${L ? L.name : id}…`);
+    }
+  };
   $('[data-act=forget]', el).onclick = () => {
     c.menu.hidden = true;
     const L = light(id);
@@ -231,6 +241,7 @@ function statusLabel(l) {
     case 'connecting': return 'Connecting…';
     case 'released': return 'Released · reconnects when you use it';
     case 'offline': return l.error ? `Can't reach it: ${l.error}` : 'Offline';
+    case 'locked': return `Locked: ${l.error || 'firmware update or needs re-pairing'}`;
     default: return 'Starting…';
   }
 }
@@ -301,6 +312,7 @@ function applyCaps(c, l) {
   if (+c.kelvin.min !== kmin || +c.kelvin.max !== kmax) { c.kelvin.min = kmin; c.kelvin.max = kmax; }
   $$('.white', c.el).forEach((b, i) => { b.hidden = WHITES[i][0] < kmin - 60 || WHITES[i][0] > kmax + 60; });
   $('[data-act=release]', c.el).hidden = !caps.release;
+  $('[data-act=repair]', c.el).hidden = l.kind !== 'hue-ble';
   $('[data-act=rename]', c.el).hidden = caps.rename === false;
   $('.kind-badge', c.el).textContent = caps.label || '';
 }

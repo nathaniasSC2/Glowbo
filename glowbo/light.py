@@ -36,6 +36,11 @@ class LightUnavailable(DeviceError):
     pass
 
 
+class LightLocked(DeviceError):
+    """Connected, but the light controls are hidden: a firmware update is running, or the
+    bulb no longer accepts this PC's pairing (it happens after Hue firmware updates)."""
+
+
 class HueLight(BaseLight):
     kind = "hue-ble"
     label = "Hue Bluetooth"
@@ -50,7 +55,6 @@ class HueLight(BaseLight):
         self._hold = asyncio.Event()
         self._hold.set()
         self._tlv_ok = True
-        self._use_cache = True
 
     def caps(self) -> dict:
         return {**super().caps(), "effects": [e for e in P.EFFECTS if e != "none"], "release": True, "rename": True}
@@ -112,57 +116,72 @@ class HueLight(BaseLight):
 
     async def _supervise(self) -> None:
         backoff = 2.0
+        locked_backoff = 60.0
         while True:
             if not self._hold.is_set():
                 self._set_status("released")
                 await self._hold.wait()
                 continue
             self._set_status("connecting")
+            locked = False
             try:
                 await self._session()
-                backoff = 2.0
+                backoff, locked_backoff = 2.0, 60.0
             except asyncio.CancelledError:
                 raise
+            except LightLocked as e:
+                locked = True
+                self.error = str(e)
+                log.warning("%s: %s", self.name, self.error)
             except Exception as e:  # noqa: BLE001 - keep retrying whatever the backend throws
                 self.error = describe(e)
                 log.warning("%s: %s", self.name, self.error)
             if not self._hold.is_set():
                 continue
-            self._set_status("offline")
+            self._set_status("locked" if locked else "offline")
             self._kick.clear()
+            # A locked bulb is usually mid firmware update: check every 1-5 min instead of
+            # every few seconds, so we don't compete with the Hue app for the radio.
+            wait = locked_backoff if locked else backoff
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._kick.wait(), timeout=backoff)
-            backoff = min(backoff * 2, 30.0)
+                await asyncio.wait_for(self._kick.wait(), timeout=wait)
+            if locked:
+                locked_backoff = min(locked_backoff * 2, 300.0)
+            else:
+                backoff = min(backoff * 2, 30.0)
 
     async def _open(self) -> BleakClient:
         loop = asyncio.get_running_loop()
-        # Connect straight by address, no scan: a bonded bulb that Windows (or anyone)
-        # already holds a link to stops advertising, so a scan would never find it.
-        client = BleakClient(
-            BLEDevice(self.address, self.name, None),
-            disconnected_callback=lambda _c: loop.call_soon_threadsafe(self._drop.set),
-            timeout=20.0,
-            # Fresh GATT discovery sometimes hangs or comes back "access denied" on
-            # Windows; the cached table from pairing works and connects in ~2 s.
-            winrt={"use_cached_services": self._use_cache},
-        )
-        await client.connect()
-        if client.services.get_characteristic(P.POWER) is None:
+        firmware = None
+        # Cached GATT table first: a fresh discovery on Windows sometimes hangs or comes
+        # back "access denied", while the cache from pairing connects in ~2 s. If the cache
+        # is stale (after a firmware update), one fresh look, and next attempt cached again.
+        for cached in (True, False):
+            # Connect straight by address, no scan: a bonded bulb that Windows (or anyone)
+            # already holds a link to stops advertising, so a scan would never find it.
+            client = BleakClient(
+                BLEDevice(self.address, self.name, None),
+                disconnected_callback=lambda _c: loop.call_soon_threadsafe(self._drop.set),
+                timeout=20.0,
+                winrt={"use_cached_services": cached},
+            )
+            await client.connect()
+            if client.services.get_characteristic(P.POWER) is not None:
+                return client
+            with contextlib.suppress(Exception):  # public, readable even when locked
+                firmware = bytes(await client.read_gatt_char(P.FIRMWARE)).decode("utf-8", "ignore").strip("\x00 ")
             with contextlib.suppress(Exception):
                 await client.disconnect()
-            if self._use_cache:
-                self._use_cache = False  # empty cache: next attempt does a real discovery
-                raise LightUnavailable("no cached GATT table, retrying with discovery")
-            raise LightUnavailable(
-                "light controls locked: the Hue app may be updating its firmware, or it lost "
-                "this PC's pairing (make it discoverable and use Add light > Re-pair)"
-            )
-        return client
+        if firmware and self.firmware and firmware != self.firmware:
+            raise LightLocked(f"its firmware updated ({self.firmware} → {firmware}) and it needs pairing again: "
+                              "make it discoverable in the Hue app, then ··· → Re-pair")
+        raise LightLocked("light controls are locked: the Hue app may be updating its firmware (Glowbo waits), "
+                          "or it needs pairing again (make it discoverable, then ··· → Re-pair)")
 
     async def _session(self) -> None:
-        self._drop.clear()
         async with self._mgr.radio_lock:
             client = await self._open()
+        self._drop.clear()  # the probing connections in _open may have tripped it
         writer = dropper = None
         try:
             self._client = client
@@ -214,13 +233,14 @@ class HueLight(BaseLight):
             st = P.parse_state(await rd(P.STATE))
             self.effect = st.get("effect", 0)
             self.effect_speed = st.get("effect_speed", self.effect_speed)
-        if self.model is None or self.firmware is None:
-            self.model = await text(P.MODEL) or self.model
-            self.firmware = await text(P.FIRMWARE) or self.firmware
+        model, firmware = await text(P.MODEL), await text(P.FIRMWARE)
+        changed = (model and model != self.model) or (firmware and firmware != self.firmware)
+        self.model, self.firmware = model or self.model, firmware or self.firmware
         name = await text(P.NAME)
         if name and name != self.name:
-            self.name = name
-            self._mgr.save()
+            self.name, changed = name, True
+        if changed:
+            self._mgr.save()  # remembered, so a later firmware update can be recognised
 
     async def _subscribe(self, c: BleakClient) -> None:
         handlers = {
