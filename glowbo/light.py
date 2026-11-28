@@ -30,6 +30,21 @@ __all__ = ["HueLight", "describe", "LightUnavailable"]
 log = logging.getLogger("glowbo.light")
 
 PENDING_TTL = 120.0  # seconds a queued command survives while the bulb is unreachable
+LOCKED_FIRST_S = 20.0  # first retry after "locked"; doubles up to 5 min
+
+
+async def _dispose(client: BleakClient) -> None:
+    """Release everything a client opened, even after the bulb dropped on its own.
+
+    When Windows reports the link closed, bleak closes the session and device but leaves
+    every GATT service it opened open, with our notification handlers still registered;
+    only disconnect() removes them. A registered WinRT handler keeps its characteristic
+    (and service) alive for the life of the process. After a drop this process kept
+    seeing the bulb "locked" (1800/1801/180a only) while a freshly started engine
+    connected in seconds. So: always disconnect, connected or not.
+    """
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(client.disconnect(), 10)
 
 
 class LightUnavailable(DeviceError):
@@ -116,7 +131,7 @@ class HueLight(BaseLight):
 
     async def _supervise(self) -> None:
         backoff = 2.0
-        locked_backoff = 60.0
+        locked_backoff = LOCKED_FIRST_S
         while True:
             if not self._hold.is_set():
                 self._set_status("released")
@@ -126,7 +141,7 @@ class HueLight(BaseLight):
             locked = False
             try:
                 await self._session()
-                backoff, locked_backoff = 2.0, 60.0
+                backoff, locked_backoff = 2.0, LOCKED_FIRST_S
             except asyncio.CancelledError:
                 raise
             except LightLocked as e:
@@ -140,8 +155,8 @@ class HueLight(BaseLight):
                 continue
             self._set_status("locked" if locked else "offline")
             self._kick.clear()
-            # A locked bulb is usually mid firmware update: check every 1-5 min instead of
-            # every few seconds, so we don't compete with the Hue app for the radio.
+            # A locked bulb may be mid firmware update, so back off (20 s, doubling to 5 min)
+            # rather than compete with the Hue app for the radio every few seconds.
             wait = locked_backoff if locked else backoff
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._kick.wait(), timeout=wait)
@@ -165,13 +180,16 @@ class HueLight(BaseLight):
                 timeout=20.0,
                 winrt={"use_cached_services": cached},
             )
-            await client.connect()
+            try:
+                await client.connect()
+            except BaseException:
+                await _dispose(client)
+                raise
             if client.services.get_characteristic(P.POWER) is not None:
                 return client
             with contextlib.suppress(Exception):  # public, readable even when locked
                 firmware = bytes(await client.read_gatt_char(P.FIRMWARE)).decode("utf-8", "ignore").strip("\x00 ")
-            with contextlib.suppress(Exception):
-                await client.disconnect()
+            await _dispose(client)
         if firmware and self.firmware and firmware != self.firmware:
             raise LightLocked(f"its firmware updated ({self.firmware} → {firmware}) and it needs pairing again: "
                               "make it discoverable in the Hue app, then ··· → Re-pair")
@@ -211,9 +229,7 @@ class HueLight(BaseLight):
                 await asyncio.gather(*(t for t in (writer, dropper) if t), return_exceptions=True)
             self._client = None
             self._connected.clear()
-            with contextlib.suppress(Exception):
-                if client.is_connected:
-                    await asyncio.wait_for(client.disconnect(), 5)
+            await _dispose(client)
 
     async def _read_state(self, c: BleakClient) -> None:
         async def rd(uuid: str) -> bytes:

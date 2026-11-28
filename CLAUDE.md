@@ -46,6 +46,11 @@ bulbs without asking the person in the room first.
   the bulb won't accept the encrypted link. Either the Hue app is mid firmware update
   (wait for it), or the bulb dropped this PC's pairing. In that case unpair on Windows
   and pair again while the bulb is discoverable.
+- **Always `disconnect()` a client, even after the bulb dropped on its own.** bleak's
+  clean-up after an unexpected drop closes the session but leaves the GATT services
+  open with our notification handlers registered, and they stay alive for the life of
+  the process: every later connection saw the bulb "locked" until the engine restarted.
+  `light._dispose()` does it; `tools/test_hue_reconnect.py` reproduces the old failure.
 - **Pairing:** `client.pair()` only works while the bulb is discoverable (Hue app →
   Settings → Voice assistants → Alexa → Make discoverable).
 - **Effect off plus a colour in one TLV packet:** the bulb applies effect-off last and

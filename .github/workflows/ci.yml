@@ -23,5 +23,7 @@ jobs:
         run: python tools/check_music_moods.py
       - name: Backends vs fake lights
         run: python tools/test_backends.py
+      - name: Hue Bluetooth recovers from drops (fake BLE stack)
+        run: python tools/test_hue_reconnect.py
       - name: Tray (clippy)
         run: cargo clippy --release --manifest-path tray/Cargo.toml -- -D warnings
