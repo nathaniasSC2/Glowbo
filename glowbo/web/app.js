@@ -517,7 +517,7 @@ async function loadMoods() {
     setTimeout(loadMoods, 3000);
     return;
   }
-  moodData.moods.forEach(m => { m.rgb = m.frames.map(row => row.map(hexRgb)); });
+  moodData.moods.forEach(m => { m.rgb = m.frames.map(row => row.map(hexRgb)); m.movements = m.movements || []; });
   $('#moodBlurb').textContent = `${moodData.moods.length} slow light shows, each arranged in movements that shade, ` +
     'swell and settle, never jarring. Previews show a moment from each movement, here and not on your lights. Click one to play it.';
   const cats = $('#moodCats');
