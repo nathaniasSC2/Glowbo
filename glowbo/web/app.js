@@ -518,6 +518,8 @@ async function loadMoods() {
     return;
   }
   moodData.moods.forEach(m => { m.rgb = m.frames.map(row => row.map(hexRgb)); });
+  $('#moodBlurb').textContent = `${moodData.moods.length} slow light shows, each arranged in movements that shade, ` +
+    'swell and settle, never jarring. Previews show a moment from each movement, here and not on your lights. Click one to play it.';
   const cats = $('#moodCats');
   cats.innerHTML = '';
   ['All', ...moodData.categories].forEach(c => {
@@ -533,10 +535,13 @@ async function loadMoods() {
   grid.innerHTML = '';
   moodData.moods.forEach(m => {
     const el = document.createElement('button');
-    el.className = 'mood-card'; el.title = m.desc;
-    el.innerHTML = '<div class="mood-sw"><span class="mood-playing">Playing</span></div><div class="mood-text"><b></b><span></span></div>';
+    el.className = 'mood-card';
+    el.title = m.movements.length ? `${m.desc}\n\n${m.movements.map((n, k) => `${roman(k + 1)}. ${n}`).join('\n')}` : m.desc;
+    el.innerHTML = '<div class="mood-sw"><span class="mood-playing">Playing</span></div><div class="mood-text"><b></b><span></span><em></em></div>';
     $('b', el).textContent = m.name;
     $('.mood-text span', el).textContent = m.desc;
+    $('.mood-text em', el).textContent = m.movements.length
+      ? `${m.movements.length} movements · ${Math.round(m.loop_s / 60)} min` : 'Steady, no movements';
     m.tags.filter(t => TAG_LABELS[t]).slice(0, 1).forEach(t => {
       const s = document.createElement('span'); s.className = 'mood-tag'; s.textContent = TAG_LABELS[t];
       $('.mood-sw', el).append(s);
@@ -578,6 +583,8 @@ function animateMoods(ts) {
   }
 }
 
+function roman(n) { return ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'][n] || String(n); }
+
 function fmtMin(s) { return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`; }
 
 function renderMoods() {
@@ -593,6 +600,7 @@ function renderMoods() {
   setVal($('#moSleep'), String(mo.opts.sleep_min));
   const bits = [];
   if (playing) bits.push(`Playing ${mo.current.name}`);
+  if (playing && mo.movement) bits.push(`${roman(mo.movement.index)}. ${mo.movement.name} (${mo.movement.index} of ${mo.movement.count})`);
   if (playing && mo.shuffle_in_s != null) bits.push(`next mood in ${fmtMin(mo.shuffle_in_s)}`);
   if (playing && mo.sleep_left_s != null) bits.push(`lights off in ${fmtMin(mo.sleep_left_s)}`);
   if (mo.error) bits.push(`Stopped: ${mo.error}`);

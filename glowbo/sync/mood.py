@@ -1,7 +1,8 @@
 """Mood runner: plays a mood from moods.py on the bulbs.
 
 Each tick computes every light's frame and sends it with a transition about as long as
-the gap to the next tick, so the bulb glides between updates. Slow moods tick 2-4 times
+the gap to the next tick, so the bulb glides between updates. A mood plays its score
+from the top (a fresh lap each time), and the snapshot names the current movement. Slow moods tick 2-4 times
 a second per bulb, which is almost nothing for the radio. Extras: speed and brightness,
 shuffle (a new mood every N minutes, crossfaded over 3 s) and a sleep timer (eases the
 room down to dark, then switches the lights off).
@@ -76,6 +77,7 @@ class MoodSync:
         if mood_id != self.opts["mood"]:
             self._fade_until = time.monotonic() + CROSSFADE_S
             self._sent.clear()
+            self._t = MOODS[mood_id].start_time()  # from the top of its score
         self.opts["mood"] = mood_id
         self._arm_shuffle()
         self.mgr.changed()
@@ -100,6 +102,7 @@ class MoodSync:
             "running": self.running,
             "opts": self.opts,
             "current": {"id": mood.id, "name": mood.name, "cat": mood.cat, "tags": list(mood.tags)},
+            "movement": mood.movement_at(self._t) if self.running else None,
             "sleep_left_s": sleep_left,
             "shuffle_in_s": round(self._next_shuffle - now) if self.running and self._next_shuffle else None,
             "error": self.error,
@@ -113,7 +116,7 @@ class MoodSync:
         self.running = True
         self.error = None
         self._sent.clear()
-        self._t = random.uniform(0, 600)  # start somewhere new in the mood each time
+        self._t = MOODS[self.opts["mood"]].start_time()  # the top of its score, on a fresh lap
         self._fade_until = time.monotonic() + CROSSFADE_S
         self._sleep_started = time.monotonic() if self.opts["sleep_min"] else None
         self._arm_shuffle()

@@ -20,6 +20,11 @@ bulbs without asking the person in the room first.
 - Each backend declares `max_rate`; the latest-wins queue drops frames above it.
 - `tools/test_backends.py` runs every backend against `tools/fake_lights.py`. Keep it
   green and extend it with each new backend.
+- Moods (`moods.py`) are a theme plus a score of movements (`Mv`), arranged by style or
+  hand-written. The rule is never jarring: `tools/check_moods.py` fails any score whose
+  pace beats its theme's, so run it after touching a mood or the arrangement code.
+- The engine saves what's playing (`resume` in config.json) and picks it back up after a
+  restart within 10 minutes, so an update restart doesn't kill a mood or screen sync.
 - Cues (`cues.py`) set `mgr.overlay` while playing. Screen, music and mood syncs hold
   their frames during a cue, then `mgr.resync()` forces their next frame out. With no
   sync running, a cue restores each light's captured state. Queued duplicates merge.

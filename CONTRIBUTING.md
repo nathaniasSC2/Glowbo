@@ -44,14 +44,26 @@ Pick:
 - a **pulse**: `steady`, `breathe`, `drift`, `flicker` or `pattern` (a breathing guide);
 - optionally a `Sparkle`: random events such as stars, fireflies or lightning.
 
+That's the theme. The score comes free: each category has a style (ambient, fire, neon,
+prism, chill) that arranges the theme into movements (canon, unison, bloom, call and
+response…), with rubato and accents. Set `style=` to borrow another category's, or
+`style="none"` for a mood that should hold still (reading light, sleep). For a flagship,
+write the score yourself as a tuple of `Mv(...)` movements: each can change the voicing,
+energy (or a crescendo), tempo, palette focus, sparkle density and accents, or play a
+custom `fn(t, i, n)`. Aurora and the Christmas pair are worked examples.
+
+Keep it calm. Shade, don't cut: far-apart colours already blend round the colour wheel,
+and `via=` (or `_via` in a custom fn) routes a transition through a chosen shade.
+
 Then run the offline check, which needs no bulbs:
 
 ```powershell
 .venv\Scripts\python tools\check_moods.py
 ```
 
-It simulates every mood on 1–4 bulbs and fails on bad values, sparkles that overlap,
-and moods that flash without being tagged `flashes` or `glitchy`. Shuffle and Surprise
+It plays every score on 1–4 bulbs and fails on bad values, sparkles that overlap,
+moods that flash without being tagged `flashes` or `glitchy`, and scores more jarring
+than their own theme (it measures the pace of change of what you'd actually see). Shuffle and Surprise
 me skip moods tagged `flashes` or `guide`.
 
 ## Adding a kind of light

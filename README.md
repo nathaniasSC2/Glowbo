@@ -6,8 +6,8 @@ WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge, Home Assistant and OpenRGB.
 Glowbo is a Windows app for the lights in your room:
 - Your room follows your games and movies.
 - It reacts to your music.
-- It drifts through 50 hand-made ambient moods (Aurora, Neon Sunset, Campfire,
-  Fireflies, Synthwave…).
+- It plays 55 ambient light shows, each arranged like a piece of music (Aurora,
+  Christmas Lights, Campfire, Thunderstorm, Synthwave…).
 - It fires camera-bright cues when someone subs or a nuke drops.
 
 Every feature works across every kind of light you own, all at once. It lives in your
@@ -22,10 +22,17 @@ tray, and your phone can use it too.
   about 1 ms per frame at 4K, so it doesn't cost game FPS.
 - **Music sync.** Reacts to whatever your PC is playing, with no microphone (WASAPI
   loopback). Beat detection plus bass, mid and treble, three styles and six palettes.
-- **50 moods.** Slow, smooth ambient scenes in eight families: Sky, Water, Fire, Nature,
-  Neon, Chill, Color and Seasonal. Colors blend in OKLab, motion comes from smooth noise,
-  and every update glides into the next. Includes Surprise me, a shuffle that crossfades
-  to a new mood every few minutes, a sleep timer that eases you down to dark, and
+- **55 moods, each a light show in movements.** Eight families: Sky, Water, Fire,
+  Nature, Neon, Chill, Color and Seasonal. Every mood is a 4–7 minute score that varies
+  its theme the way an arrangement varies a melody:
+  - the lights play in unison, in canon (colour travelling across the room), as call and
+    response, or as a slow chase;
+  - each movement has its own energy, sometimes a crescendo;
+  - rubato slows the light down on the shade between two colours and lets it bloom;
+  - swells and comets accent the phrase.
+  Nothing is jarring: colours far apart on the wheel shade round it (pink to cyan
+  through violet) instead of through grey, and an offline check holds every score to
+  its theme's pace. Includes Surprise me, a crossfading shuffle, a sleep timer, and
   breathing guides (4·7·8 and box breathing).
 - **Stream cues.** Camera-bright light moments that any app can trigger with a URL:
   - the cues: sub, follow, donation, bits, raid, hype train, victory, defeat, a
@@ -158,7 +165,7 @@ glowbo/
   protocol.py     Hue GATT UUIDs, the TLV state packet, colour maths (sRGB <-> CIE xy, gamut C)
   manager.py      all lights, config, discovery and pairing, sync coordination
   capture.py      DXGI Desktop Duplication + GPU mip downscale (plain ctypes COM), GDI fallback
-  moods.py        the 50 moods: pure functions of time
+  moods.py        the moods and their scores: pure functions of time
   cues.py         stream cues and their runner
   sync/           screen, music and mood runners
   schedule.py     time rules

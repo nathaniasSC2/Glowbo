@@ -28,6 +28,7 @@ from .sync.music import MusicSync
 from .sync.screen import ScreenSync
 
 log = logging.getLogger("glowbo")
+RESUME_WINDOW_S = 600  # pick a sync back up if the engine was down for less than this
 
 DEFAULT_SETTINGS = {"idle_release_min": 15}
 
@@ -59,6 +60,9 @@ class Manager:
         self._dirty = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._loaded = False
+        self._resume: dict = {}
+        self._resume_saved = 0.0
+        self._closing = False
 
     # ------------------------------------------------------------ lifecycle
 
@@ -87,6 +91,7 @@ class Manager:
         self.music.load(data.get("music", {}))
         self.mood.load(data.get("mood", {}))
         self.scheduler.load(data.get("schedule", {}))
+        self._resume = data.get("resume") or {}
         self._loaded = True
 
     def save(self) -> None:
@@ -102,7 +107,9 @@ class Manager:
             "music": self.music.dump(),
             "mood": self.mood.dump(),
             "schedule": self.scheduler.dump(),
+            "resume": self._resume_record(),
         }
+        self._resume_saved = time.monotonic()
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2), "utf-8")
         tmp.replace(self.path)
@@ -118,8 +125,34 @@ class Manager:
         self.scheduler.start()
         for light in self.lights.values():
             light.start()
+        r = self._resume
+        if r.get("mode") in ("screen", "music", "mood") and 0 <= time.time() - float(r.get("at", 0)) < RESUME_WINDOW_S:
+            self._tasks.append(asyncio.create_task(self._resume_sync(r), name="resume"))
+
+    def _resume_record(self) -> dict:
+        """What's playing, for picking it back up if the engine restarts (an update, a crash
+        the tray recovers from) within RESUME_WINDOW_S."""
+        mode = self.active_sync
+        if not mode:
+            return {}
+        return {"mode": mode, "at": time.time(), "mood": self.mood.opts["mood"], "mood_t": self.mood._t,
+                "before": self._saved_before_sync}
+
+    async def _resume_sync(self, r: dict) -> None:
+        try:
+            log.info("resuming %s after a restart", r["mode"])
+            await self.start_sync(r["mode"])
+            if r["mode"] == "mood" and r.get("mood") == self.mood.opts["mood"] and "mood_t" in r:
+                self.mood._t = float(r["mood_t"])  # carry on where the piece was
+            before = {a: s for a, s in (r.get("before") or {}).items() if a in self.lights}
+            if before:  # Stop still brings back the room as it was before the sync began
+                self._saved_before_sync = before
+        except Exception:  # noqa: BLE001
+            log.exception("couldn't resume %s", r.get("mode"))
 
     async def shutdown(self) -> None:
+        self.save()  # remember what was playing
+        self._closing = True
         await self.stop_sync(restore=False)
         await self.scheduler.close()
         await asyncio.gather(*(l.close() for l in self.lights.values()), return_exceptions=True)
@@ -179,6 +212,8 @@ class Manager:
         """Hand idle bulbs back (one BLE connection per bulb) so the phone app works too."""
         while True:
             await asyncio.sleep(20)
+            if self.active_sync and time.monotonic() - self._resume_saved > 60:
+                self.save()  # keep the resume point fresh, in case the engine dies without warning
             idle = float(self.settings.get("idle_release_min", 0)) * 60
             if idle <= 0 or self.active_sync:
                 continue
@@ -224,6 +259,7 @@ class Manager:
             if name != mode:
                 await other.stop()
         modes[mode].start()
+        self.save()
 
     def resync(self) -> None:
         """After a cue: make every sync mode re-send its next frame even if nothing changed."""
@@ -244,6 +280,8 @@ class Manager:
                 if light:
                     light.restore(state)
         self._saved_before_sync = {}
+        if not self._closing:
+            self.save()  # nothing to resume any more
 
     def update_settings(self, d: dict) -> None:
         if "idle_release_min" in d:
