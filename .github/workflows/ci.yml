@@ -25,5 +25,7 @@ jobs:
         run: python tools/test_backends.py
       - name: Hue Bluetooth recovers from drops (fake BLE stack)
         run: python tools/test_hue_reconnect.py
+      - name: The config is never lost at startup
+        run: python tools/test_config_safety.py
       - name: Tray (clippy)
         run: cargo clippy --release --manifest-path tray/Cargo.toml -- -D warnings

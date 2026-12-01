@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
+import socket
 import sys
+import time
 import webbrowser
 
 from aiohttp import web
@@ -16,23 +19,38 @@ from .server import make_app
 log = logging.getLogger("glowbo")
 
 
+def _port_in_use(host: str, port: int) -> bool:
+    with contextlib.suppress(OSError), socket.create_connection((host, port), timeout=0.5):
+        return True
+    return False
+
+
 async def serve(args: argparse.Namespace) -> None:
     url_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{url_host}:{args.port}/"
+    if _port_in_use(url_host, args.port):  # almost certainly Glowbo already running: just show it
+        log.info("Glowbo already running at %s", url)
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
     mgr = Manager()
+    log.info("starting (config: %s)", mgr.path)
+    # Load the config and start the lights before anything can see the engine. If this
+    # fails, the process exits and the tray restarts it, instead of an empty Glowbo
+    # sitting there looking like it forgot everything.
+    await mgr.start()
     # Short shutdown_timeout: open websockets (the window, a phone) otherwise hold Quit for 60 s.
     runner = web.AppRunner(make_app(mgr), access_log=None, shutdown_timeout=3.0)
     await runner.setup()
     try:
         await web.TCPSite(runner, args.host, args.port).start()
     except OSError:
-        # Port taken: almost certainly Glowbo already running. Just show it.
-        log.info("Glowbo already running at %s", url)
+        log.info("Glowbo already running at %s (lost the race for the port)", url)
+        await mgr.shutdown(save=False)  # the other one owns the config
+        await runner.cleanup()
         if not args.no_browser:
             webbrowser.open(url)
-        await runner.cleanup()
         return
-    await mgr.start()
     log.info("Glowbo running at %s  (config: %s)", url, mgr.path)
     if not args.no_browser:
         webbrowser.open(url)
@@ -53,8 +71,16 @@ def main() -> None:
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args()
 
+    console = sys.stderr is not None
+    if not console:
+        # pythonw (the tray, Start with Windows) has no stderr, so tracebacks and logging's
+        # own failures would vanish. Keep them in a file instead.
+        errors = config_dir() / "engine-errors.log"
+        mode = "w" if errors.exists() and errors.stat().st_size > 1_000_000 else "a"
+        sys.stderr = open(errors, mode, encoding="utf-8", buffering=1)  # noqa: SIM115
+        print(f"--- engine started {time.strftime('%Y-%m-%d %H:%M:%S')}", file=sys.stderr)
     handlers: list[logging.Handler] = [logging.FileHandler(config_dir() / "glowbo.log", encoding="utf-8")]
-    if sys.stderr is not None:  # None under pythonw (Start with Windows)
+    if console:
         handlers.append(logging.StreamHandler())
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,

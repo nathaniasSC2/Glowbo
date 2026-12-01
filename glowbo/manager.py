@@ -29,6 +29,7 @@ from .sync.screen import ScreenSync
 
 log = logging.getLogger("glowbo")
 RESUME_WINDOW_S = 600  # pick a sync back up if the engine was down for less than this
+BACKUP_NAME = "config.backup.json"  # the last config that had lights in it
 
 DEFAULT_SETTINGS = {"idle_release_min": 15}
 
@@ -66,14 +67,53 @@ class Manager:
 
     # ------------------------------------------------------------ lifecycle
 
-    def load(self) -> None:
+    def _read_config(self) -> dict:
+        """The saved config. No file means a first run (or, with a last good copy around,
+        a lost file: use the copy). A file that exists but won't read or parse is retried
+        for a few seconds, since at login an antivirus scan or a sync tool can hold it for
+        a moment. If it stays broken it's set aside as config.bad-<time>.json and the last
+        good copy is used. If it can't even be set aside, startup fails (the tray restarts
+        the engine) rather than run blank and save over the real config."""
+        backup = self.path.with_name(BACKUP_NAME)
+        err: Exception | None = None
+        for attempt in range(6):
+            try:
+                return json.loads(self.path.read_text("utf-8"))
+            except FileNotFoundError:
+                if backup.exists():
+                    log.warning("%s is missing: using the last good copy, %s", self.path.name, backup.name)
+                    return json.loads(backup.read_text("utf-8"))
+                return {}
+            except Exception as e:  # noqa: BLE001
+                err = e
+                log.warning("can't read %s yet (%s), retrying", self.path.name, describe(e))
+                time.sleep(0.5 * (attempt + 1))
+        bad = self.path.with_name(f"config.bad-{time.strftime('%Y%m%d-%H%M%S')}.json")
         try:
-            data = json.loads(self.path.read_text("utf-8"))
-        except FileNotFoundError:
-            data = {}
-        except Exception:
-            log.exception("bad config at %s, starting empty", self.path)
-            data = {}
+            self.path.replace(bad)
+        except OSError as e:
+            raise RuntimeError(f"config at {self.path} can't be read ({describe(err)}) or set aside "
+                               f"({describe(e)}); not starting blank over it") from err
+        log.error("config at %s was unreadable (%s): set aside as %s", self.path, describe(err), bad.name)
+        if backup.exists():
+            log.warning("using the last good copy, %s", backup.name)
+            return json.loads(backup.read_text("utf-8"))
+        return {}
+
+    def _backup_config(self) -> None:
+        """Keep the last config that had lights in it, for _read_config to fall back on."""
+        if not self.lights:
+            return
+        with contextlib.suppress(OSError):
+            text = self.path.read_text("utf-8")
+            backup = self.path.with_name(BACKUP_NAME)
+            if not backup.exists() or backup.read_text("utf-8") != text:
+                tmp = backup.with_suffix(".tmp")
+                tmp.write_text(text, "utf-8")
+                tmp.replace(backup)
+
+    def load(self) -> None:
+        data = self._read_config()
         self.settings = {**DEFAULT_SETTINGS, **data.get("settings", {})}
         for e in data.get("lights", []):
             kind = e.get("kind", "hue-ble")
@@ -117,6 +157,8 @@ class Manager:
     async def start(self) -> None:
         self.load()
         self.save()  # writes defaults (e.g. the midnight/6 AM rules) on first run
+        self._backup_config()
+        log.info("config loaded: %d light(s)", len(self.lights))
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6))
         self._tasks = [
             asyncio.create_task(self._broadcaster(), name="broadcast"),
@@ -150,8 +192,9 @@ class Manager:
         except Exception:  # noqa: BLE001
             log.exception("couldn't resume %s", r.get("mode"))
 
-    async def shutdown(self) -> None:
-        self.save()  # remember what was playing
+    async def shutdown(self, save: bool = True) -> None:
+        if save:
+            self.save()  # remember what was playing
         self._closing = True
         await self.stop_sync(restore=False)
         await self.scheduler.close()

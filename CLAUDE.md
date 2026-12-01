@@ -67,5 +67,11 @@ bulbs without asking the person in the room first.
 - **WebView2 multiplies pages by the Windows Accessibility text size**, on top of
   monitor scaling. The tray zooms the page to the window width instead (`fit_zoom`,
   `DESIGN_WIDTH`).
+- **Startup loads the config before the web server opens.** On 2026-11-30 an engine
+  started at login served an empty Glowbo for hours without ever loading the config,
+  and under pythonw its errors went nowhere. Now a failed start exits (the tray restarts
+  it), an unreadable config is retried, set aside or refused (never run blank over it),
+  `config.backup.json` keeps the last good copy, and pythonw's stderr goes to
+  `engine-errors.log`. `tools/test_config_safety.py` covers it.
 - **Schedules only fire while the engine runs.** Bulb-side timers (an unexplored GATT
   service) would make them work with the PC off.
