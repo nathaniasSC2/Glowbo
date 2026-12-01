@@ -48,5 +48,6 @@ if ($LASTEXITCODE) { throw "notices failed" }
 $zip = "dist\Glowbo-$version-windows-x64.zip"
 Compress-Archive -Path "$out\*" -DestinationPath $zip -Force
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-"$hash  $(Split-Path -Leaf $zip)" | Out-File -Encoding ascii "$zip.sha256"
+# LF, not CRLF, so `sha256sum -c` works on Linux and macOS too
+Set-Content -NoNewline -Encoding ascii -Path "$zip.sha256" -Value "$hash  $(Split-Path -Leaf $zip)`n"
 Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, sha256 $hash)"
