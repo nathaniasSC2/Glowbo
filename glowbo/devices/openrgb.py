@@ -29,7 +29,8 @@ class _Server:
         try:
             from openrgb import OpenRGBClient
         except ImportError as e:
-            raise DeviceError("openrgb-python isn't installed") from e
+            raise DeviceError("OpenRGB needs openrgb-python: pip install openrgb-python (GPLv3, so it's "
+                              "not bundled), then restart Glowbo") from e
         if self.client is None:
             try:
                 self.client = OpenRGBClient(self.host, self.port, "Glowbo")

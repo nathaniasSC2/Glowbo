@@ -13,6 +13,7 @@ import webbrowser
 
 from aiohttp import web
 
+from .access import Access
 from .manager import Manager, config_dir
 from .server import make_app
 
@@ -26,7 +27,7 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 async def serve(args: argparse.Namespace) -> None:
-    url_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    url_host = "127.0.0.1" if args.host in (None, "0.0.0.0", "::") else args.host
     url = f"http://{url_host}:{args.port}/"
     if _port_in_use(url_host, args.port):  # almost certainly Glowbo already running: just show it
         log.info("Glowbo already running at %s", url)
@@ -39,14 +40,17 @@ async def serve(args: argparse.Namespace) -> None:
     # fails, the process exits and the tray restarts it, instead of an empty Glowbo
     # sitting there looking like it forgot everything.
     await mgr.start()
+    access = Access(mgr, args.port, args.host)
+    mgr.access = access
     # Short shutdown_timeout: open websockets (the window, a phone) otherwise hold Quit for 60 s.
-    runner = web.AppRunner(make_app(mgr), access_log=None, shutdown_timeout=3.0)
+    runner = web.AppRunner(make_app(mgr, access), access_log=None, shutdown_timeout=3.0)
     await runner.setup()
     try:
-        await web.TCPSite(runner, args.host, args.port).start()
+        await access.start(runner)  # this PC, plus the home network and tailnet if Other devices is on
     except OSError:
         log.info("Glowbo already running at %s (lost the race for the port)", url)
         await mgr.shutdown(save=False)  # the other one owns the config
+        await access.stop()
         await runner.cleanup()
         if not args.no_browser:
             webbrowser.open(url)
@@ -60,12 +64,14 @@ async def serve(args: argparse.Namespace) -> None:
     finally:
         log.info("shutting down, releasing lights")
         await mgr.shutdown()
+        await access.stop()
         await runner.cleanup()
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="glowbo", description="Philips Hue Bluetooth control, no bridge.")
-    ap.add_argument("--host", default="127.0.0.1", help="bind address (0.0.0.0 to reach it from the phone)")
+    ap.add_argument("--host", default=None,
+                    help="listen only here (default: this PC, plus your network when Other devices is on)")
     ap.add_argument("--port", type=int, default=8137)
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--debug", action="store_true")

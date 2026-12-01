@@ -346,6 +346,16 @@ label.inline { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .settings { display: grid; gap: 4px; }
 .set-row { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
 .set-row:first-of-type { border-top: 0; }
+.set-row.wrap { flex-wrap: wrap; }
+.net-info { flex-basis: 100%; display: grid; gap: 8px; }
+.net-urls { display: grid; gap: 4px; }
+.net-urls a { color: var(--text); word-break: break-all; }
+.net-urls .lbl { color: var(--muted); margin-right: 8px; }
+.net-code { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.net-code code { font-size: 17px; letter-spacing: 2px; padding: 3px 10px; }
+.code-form { display: flex; gap: 10px; margin: 14px 0 8px; }
+.code-form input { flex: 1; min-width: 0; font-size: 18px; letter-spacing: 2px; text-transform: uppercase; }
+.bad-text { color: var(--bad); min-height: 1.2em; }
 
 /* ------------------------------------------------------------ dialogs + toast */
 dialog {

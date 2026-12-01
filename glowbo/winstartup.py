@@ -38,7 +38,8 @@ def enable() -> None:
         "$s.WorkingDirectory=$env:NH_ROOT;$s.Description='Glowbo lights';$s.Save()"
     )
     env = {**os.environ, "NH_LINK": str(LINK), "NH_TARGET": str(target), "NH_ARGS": args, "NH_ROOT": str(ROOT)}
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env, check=True,
+    ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([str(ps), "-NoProfile", "-NonInteractive", "-Command", script], env=env, check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
 
 

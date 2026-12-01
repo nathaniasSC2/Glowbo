@@ -19,9 +19,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections import deque
 from typing import TYPE_CHECKING, Any
+
+import aiohttp
 
 from .. import protocol as P
 
@@ -31,8 +34,13 @@ if TYPE_CHECKING:
 log = logging.getLogger("glowbo.devices")
 
 
+_URL = re.compile(r"(https?://[^/\s'\"]+)[^\s'\"]*")
+
+
 def describe(e: BaseException) -> str:
-    s = str(e).strip()
+    if isinstance(e, aiohttp.ClientResponseError):
+        return f"the device answered {e.status} {e.message}".strip()
+    s = _URL.sub(r"\1/...", str(e).strip())  # keep the host, drop paths (tokens live there)
     if "Insufficient" in s:
         return "not paired with this PC (Add light while the bulb is discoverable)"
     if isinstance(e, (asyncio.TimeoutError, TimeoutError)):

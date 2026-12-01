@@ -9,6 +9,7 @@
 mod api;
 mod icon;
 
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,10 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::{WebContext, WebView, WebViewBuilder};
 
-/// Single-instance lock; connecting to it tells the running tray to show its window.
+/// Single-instance lock; a second Glowbo.exe sends SHOW_MAGIC to it to bring the window up.
+/// The magic means a web page (which can only send HTTP) can't pop the window.
 const SHOW_ADDR: &str = "127.0.0.1:8138";
+const SHOW_MAGIC: &[u8; 12] = b"glowbo-show\n";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BG: (u8, u8, u8, u8) = (8, 8, 12, 255);
 const TRAY_PX: u32 = 32;
@@ -454,7 +457,7 @@ impl App {
         if !activity.is_empty() {
             tip.push_str(&format!("\n{activity}"));
         }
-        tip.truncate(127); // Windows tooltip limit
+        clip_tip(&mut tip);
         self.set_tip(tip);
 
         if self.ui_loading {
@@ -528,6 +531,17 @@ impl App {
     }
 }
 
+/// Windows tooltips hold 127 UTF-16 units. Cut on a character boundary (names can be "Café").
+fn clip_tip(tip: &mut String) {
+    let mut units = 0;
+    if let Some((end, _)) = tip.char_indices().find(|&(_, c)| {
+        units += c.len_utf16();
+        units > 127
+    }) {
+        tip.truncate(end);
+    }
+}
+
 fn main() {
     let hidden = std::env::args().any(|a| a == "--hidden");
 
@@ -536,7 +550,9 @@ fn main() {
         Ok(l) => l,
         Err(_) => {
             if !hidden {
-                let _ = TcpStream::connect(SHOW_ADDR);
+                if let Ok(mut s) = TcpStream::connect(SHOW_ADDR) {
+                    let _ = s.write_all(SHOW_MAGIC);
+                }
             }
             return;
         }
@@ -546,9 +562,12 @@ fn main() {
 
     let proxy = event_loop.create_proxy();
     thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
-            drop(conn);
-            let _ = proxy.send_event(UserEvent::Show);
+        for mut conn in listener.incoming().flatten() {
+            let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut got = [0u8; 12];
+            if conn.read_exact(&mut got).is_ok() && &got == SHOW_MAGIC {
+                let _ = proxy.send_event(UserEvent::Show);
+            }
         }
     });
     let proxy = event_loop.create_proxy();

@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -17,6 +18,7 @@ from bleak.backends.device import BLEDevice
 
 from . import protocol as P
 from . import winstartup
+from .access import new_code
 from .devices import LABELS, NET_KINDS, NetLight
 from .devices import create as create_device
 from .devices import discover as discover_network
@@ -32,6 +34,7 @@ RESUME_WINDOW_S = 600  # pick a sync back up if the engine was down for less tha
 BACKUP_NAME = "config.backup.json"  # the last config that had lights in it
 
 DEFAULT_SETTINGS = {"idle_release_min": 15}
+PRIVATE_SETTINGS = {"access_code", "device_token", "api_key"}  # never in a snapshot: other devices get those
 
 
 def config_dir() -> Path:
@@ -54,6 +57,7 @@ class Manager:
         self.mood = MoodSync(self)
         self.scheduler = Scheduler(self)
         self.cues = CueRunner(self)
+        self.access = None  # access.Access, set by the server: where Glowbo listens and who may use it
         self.overlay = False  # a cue is playing: sync modes hold their frames
         self.stop_event = asyncio.Event()
         self._saved_before_sync: dict[str, dict] = {}
@@ -232,8 +236,8 @@ class Manager:
             "mood": self.mood.snapshot(),
             "schedule": self.scheduler.snapshot(),
             "cues": self.cues.snapshot(),
-            "settings": {**{k: v for k, v in self.settings.items() if k != "api_key"},
-                         "api_key_set": bool(self.settings.get("api_key")), "startup": winstartup.enabled()},
+            "settings": {**{k: v for k, v in self.settings.items() if k not in PRIVATE_SETTINGS},
+                         "startup": winstartup.enabled()},
             "kinds": LABELS,
         }
 
@@ -331,8 +335,12 @@ class Manager:
             self.settings["idle_release_min"] = max(0, min(240, int(d["idle_release_min"])))
         if "startup" in d:
             winstartup.enable() if d["startup"] else winstartup.disable()
-        if "api_key" in d:
-            self.settings["api_key"] = str(d["api_key"]).strip()[:128]
+        if "network" in d:
+            self.settings["network"] = bool(d["network"])
+        if d.get("new_code") or (self.settings.get("network") and not self.settings.get("access_code")):
+            # a new code signs every other device out: their cookie holds the old token
+            self.settings["access_code"] = new_code()
+            self.settings["device_token"] = secrets.token_urlsafe(32)
         self.save()
         self.changed()
 

@@ -104,14 +104,74 @@ Cues live in `glowbo/cues.py`. Each is a function `(t, i, n, params) -> (rgb, le
 plus a duration. Keep them short (1–8 s), bright, and honest about flashing: tag strobe-y
 ones `flashes`.
 
-## Layout and gotchas
+## How it works
 
-See the module docstrings and [CLAUDE.md](CLAUDE.md), which collects the hard-won
-Bluetooth, WinRT and WebView2 gotchas (handy for humans and AI assistants alike).
+```
+glowbo/
+  devices/        the light layer: base.py (shared state + latest-wins queue) and one module
+                  per network backend (wled, nanoleaf, lifx, govee, elgato, huebridge, hass, openrgb)
+  light.py        Hue Bluetooth: connection, notifications, the TLV packet
+  protocol.py     Hue GATT UUIDs, the TLV state packet, colour maths (sRGB <-> CIE xy, gamut C)
+  manager.py      all lights, config, discovery and pairing, sync coordination
+  capture.py      DXGI Desktop Duplication + GPU mip downscale (plain ctypes COM), GDI fallback
+  moods.py        the moods and their scores: pure functions of time
+  cues.py         stream cues and their runner
+  sync/           screen, music and mood runners
+  schedule.py     time rules
+  access.py       who may use Glowbo, and where it listens (this PC, Other devices)
+  server.py       aiohttp: web UI, websocket, HTTP API
+  web/            the UI (no build step)
+tray/             Rust tray app (tao + wry + tray-icon): icon, menu, WebView2 window, engine supervisor
+tools/            simulators and tests (none of them touch real lights)
+```
+
+Every feature talks to one interface (`devices/base.py`), so moods, sync, cues and
+schedules work the same on every kind of light. Each light declares what it can do
+(colour, white range, effects), and the UI only shows what applies.
+
+Hue Bluetooth bulbs expose a light service (`932c32bd-0000-47a2-835a-a8d455b859dd`) that
+needs a bonded, encrypted link:
+
+| characteristic | meaning |
+|---|---|
+| `…0002` | power, 1 byte |
+| `…0003` | brightness, 1 byte (1-254) |
+| `…0004` | colour temperature, u16 LE mireds (153-500); `FFFF` in colour mode |
+| `…0005` | xy, 2× u16 LE scaled to `FFFF`; all `FF` in white mode |
+| `…0007` | TLV state: `01` on, `02` brightness, `03` colour temp, `04` xy, `05` transition (100 ms units), `06` effect, `08` effect speed. Readable, writable, notifies. |
+
+Every bulb has one writer task, and each new command replaces anything not yet sent, so
+the radio never builds a backlog. A write takes about 15 ms, which gives 15–40 updates
+per second per bulb.
+
+**OpenRGB** (PC RGB) has a backend too, but it needs `openrgb-python`, which is GPLv3, so
+it isn't bundled with releases. Install it into the venv to use it from source.
+
+The module docstrings and [CLAUDE.md](CLAUDE.md) collect the hard-won Bluetooth, WinRT
+and WebView2 gotchas (handy for humans and AI assistants alike).
+
+## Tests
+
+None of these need lights, and CI runs them all:
+
+```powershell
+.venv\Scripts\python tools\check_moods.py          # every mood's score, pace vs its theme
+.venv\Scripts\python tools\check_music_moods.py    # moods reacting to a synthetic song
+.venv\Scripts\python tools\test_backends.py        # every backend against its simulator
+.venv\Scripts\python tools\test_hue_reconnect.py   # Hue Bluetooth recovers from drops
+.venv\Scripts\python tools\test_config_safety.py   # the config is never lost at startup
+.venv\Scripts\python tools\test_access.py          # who can use Glowbo
+```
 
 ## Releases
 
 Push a `v*` tag. The workflow in `.github/workflows/release.yml` runs
-`packaging/build_release.ps1` on Windows: it runs the mood check, builds the engine
-with PyInstaller and the tray with cargo, and attaches `Glowbo-<version>-windows-x64.zip`
-to a GitHub release.
+`packaging/build_release.ps1` on Windows. It:
+
+- installs exact, hash-checked versions from `packaging/requirements-release.txt`;
+- runs the mood checks;
+- builds the engine with PyInstaller, and the tray with `cargo --locked`;
+- writes THIRD-PARTY-NOTICES.txt;
+- attaches `Glowbo-<version>-windows-x64.zip` and its `.sha256` to a GitHub release.
+
+After changing `requirements.txt`, regenerate the lock file with the command at its top.

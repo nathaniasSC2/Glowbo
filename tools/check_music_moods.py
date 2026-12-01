@@ -86,7 +86,6 @@ def run(mood_id: str, strength: str) -> list[str]:
     next_tick = 0.0
     movements = {"verse": [], "chorus": [], "bridge": []}
     before, after = [], []
-    last_beat_seen = -1.0
     amt_end = None
     while t < 160:
         lv, beat, rms = song(t)

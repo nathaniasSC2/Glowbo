@@ -1,7 +1,7 @@
 """Local web UI + API.
 
 WebSocket /ws      the UI: pushes {"type": "state", ...} snapshots, takes commands.
-POST /api/command  the same commands as JSON, for scripts / Stream Deck / Kiki.
+POST /api/command  the same commands as JSON, for scripts and Stream Deck.
 GET  /api/state    current snapshot.
 
 Commands ("ids" is "all" or a list of bulb addresses):
@@ -13,7 +13,7 @@ Commands ("ids" is "all" or a list of bulb addresses):
   screen     {"opts": {monitor, fps, intensity, saturation, smoothing, min_bri}, "zones": {addr: zone}}
   music      {"opts": {style, palette, sensitivity, min_bri, max_bri, speed}, "bands": {addr: band}}
   rule_save  {"rule": {...}}   rule_delete {"id"}   rule_run {"id"}
-  settings   {"idle_release_min", "startup"}
+  settings   {"idle_release_min", "startup", "network": bool, "new_code": true}
   release | connect | scan | pair {"address"} | forget {"address"} | rename {"address", "name"}
   reconnect {"ids"} | quit
   cue        {"cue": name, "lights", "color", "times", "intensity", "seconds"}
@@ -21,7 +21,8 @@ Commands ("ids" is "all" or a list of bulb addresses):
 Cues also have their own endpoints for stream tools:
   GET  /api/cue/<name>?color=ff00ff&times=3&intensity=1&lights=all   (Streamer.bot, Stream Deck...)
   POST /api/cue  {"cue": "nuke"}          GET /api/cues   (the list, with previews)
-If Settings has an API key, /api/command and /api/cue* need ?key=... or an X-Glowbo-Key header.
+This PC needs nothing. Other devices (Settings -> Other devices) need the access code: the
+UI signs in once, scripts send ?key=<code> or an X-Glowbo-Key header. See access.py.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from aiohttp import WSMsgType, web
 
 from . import cues, moods
 from . import protocol as P
+from .access import Access
 from .light import describe
 from .manager import Manager
 
@@ -74,7 +76,8 @@ def _spawn(coro) -> None:
     task.add_done_callback(_background.discard)
 
 
-async def dispatch(mgr: Manager, d: dict) -> dict | None:
+async def dispatch(mgr: Manager, d: dict, local: bool = True) -> dict | None:
+    """Run one command. local: it came from this PC (or tailscale serve), not another device."""
     t = d.get("type")
     if t == "set":
         f = translate(d)
@@ -119,7 +122,11 @@ async def dispatch(mgr: Manager, d: dict) -> dict | None:
         await mgr.scheduler.fire(rule)
         return {"type": "notice", "message": f"Ran: {rule['name']}"}
     if t == "settings":
+        if not local and ("network" in d or "new_code" in d):
+            raise ValueError("Change this on the PC")
         await asyncio.to_thread(mgr.update_settings, d)
+        if ("network" in d or d.get("new_code")) and mgr.access:
+            await mgr.access.apply(kick=bool(d.get("new_code")))
         return None
     if t == "release":
         ids = d.get("ids", "all")
@@ -185,8 +192,12 @@ async def dispatch(mgr: Manager, d: dict) -> dict | None:
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     mgr: Manager = request.app["mgr"]
+    access: Access = request.app["access"]
+    local = access.is_local(request)
     ws = web.WebSocketResponse(heartbeat=25)
     await ws.prepare(request)
+    if not local:
+        access.remote_sockets.add(ws)  # closed if the code changes or Other devices goes off
 
     async def push(msg: str) -> None:
         if not ws.closed:
@@ -194,7 +205,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     async def run(d: dict) -> None:
         try:
-            res = await dispatch(mgr, d)
+            res = await dispatch(mgr, d, local)
         except Exception as e:  # noqa: BLE001
             log.warning("command %s failed: %s", d.get("type"), e)
             res = {"type": "error", "message": describe(e)}
@@ -228,14 +239,7 @@ async def close_sockets(app: web.Application) -> None:
         await ws.close(code=1001, message=b"Glowbo is shutting down")
 
 
-def _key_ok(request: web.Request) -> bool:
-    key = request.app["mgr"].settings.get("api_key")
-    return not key or key in (request.query.get("key"), request.headers.get("X-Glowbo-Key"))
-
-
 async def api_cue_get(request: web.Request) -> web.Response:
-    if not _key_ok(request):
-        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
     q = request.query
     lights = q.get("lights", "all")
     try:
@@ -249,8 +253,6 @@ async def api_cue_get(request: web.Request) -> web.Response:
 
 
 async def api_cue_post(request: web.Request) -> web.Response:
-    if not _key_ok(request):
-        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
     try:
         d = await request.json()
         res = request.app["mgr"].cues.play(d.get("cue", ""), lights=d.get("lights", "all"), color=d.get("color"),
@@ -266,14 +268,24 @@ async def api_cues(_request: web.Request) -> web.Response:
 
 
 async def api_command(request: web.Request) -> web.Response:
-    if not _key_ok(request):
-        return web.json_response({"ok": False, "error": "bad or missing key"}, status=401)
     try:
         d = await request.json()
-        res = await dispatch(request.app["mgr"], d)
+        res = await dispatch(request.app["mgr"], d, request.app["access"].is_local(request))
     except Exception as e:  # noqa: BLE001
         return web.json_response({"ok": False, "error": describe(e)}, status=400)
     return web.json_response({"ok": True, **(res or {})})
+
+
+async def api_access(request: web.Request) -> web.Response:
+    return web.json_response(request.app["access"].info(request), headers={"Cache-Control": "no-store"})
+
+
+async def api_login(request: web.Request) -> web.Response:
+    try:
+        code = str((await request.json()).get("code", ""))
+    except (ValueError, AttributeError):
+        code = ""
+    return request.app["access"].login(request, code)
 
 
 async def api_state(request: web.Request) -> web.Response:
@@ -312,22 +324,43 @@ async def manifest(_request: web.Request) -> web.Response:
     return web.json_response(MANIFEST, content_type="application/manifest+json")
 
 
+OPEN = {"/", "/manifest.webmanifest", "/api/access", "/api/login"}  # what a device sees before the code
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
 @web.middleware
-async def no_cache(request: web.Request, handler):
+async def guard(request: web.Request, handler):
+    """Who may use Glowbo (access.py), plus headers that keep the page in its own window."""
+    access: Access = request.app["access"]
+    api = request.path.startswith("/api/") or request.path == "/ws"
+    if api and access.cross_site(request):
+        return web.json_response({"ok": False, "error": "Glowbo doesn't take requests from other websites"},
+                                 status=403)
+    if not (request.path in OPEN or request.path.startswith("/static/") or access.allowed(request)):
+        return web.json_response({"ok": False, "need_code": True,
+                                  "error": "This device needs the access code (Settings, Other devices, on the PC)"},
+                                 status=401)
     resp = await handler(request)
     if request.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-store"
+    resp.headers.setdefault("Content-Security-Policy", CSP)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
     return resp
 
 
-def make_app(mgr: Manager) -> web.Application:
-    app = web.Application(middlewares=[no_cache])
+def make_app(mgr: Manager, access: Access) -> web.Application:
+    app = web.Application(middlewares=[guard])
     app["mgr"] = mgr
+    app["access"] = access
     app["sockets"] = weakref.WeakSet()
     app.on_shutdown.append(close_sockets)
     app.router.add_get("/", index)
     app.router.add_get("/manifest.webmanifest", manifest)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/api/access", api_access)
+    app.router.add_post("/api/login", api_login)
     app.router.add_get("/api/state", api_state)
     app.router.add_get("/api/moods", api_moods)
     app.router.add_get("/api/cues", api_cues)

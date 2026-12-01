@@ -3,7 +3,8 @@
 Glowbo controls Philips Hue **Bluetooth** bulbs from a Windows PC with no bridge. There
 are two parts:
 - the Python engine (`glowbo/`), which does BLE, sync, moods, schedules and the HTTP/WS
-  API on 127.0.0.1:8137;
+  API on 127.0.0.1:8137 (plus the PC's private addresses when Settings → Other devices is
+  on; see `access.py`);
 - the Rust tray (`tray/`), which shows a tray icon, a WebView2 window, and starts and
   supervises the engine. 127.0.0.1:8138 is its single-instance lock.
 
@@ -67,11 +68,20 @@ bulbs without asking the person in the room first.
 - **WebView2 multiplies pages by the Windows Accessibility text size**, on top of
   monitor scaling. The tray zooms the page to the window width instead (`fit_zoom`,
   `DESIGN_WIDTH`).
-- **Startup loads the config before the web server opens.** On 2026-11-30 an engine
-  started at login served an empty Glowbo for hours without ever loading the config,
-  and under pythonw its errors went nowhere. Now a failed start exits (the tray restarts
+- **Startup loads the config before the web server opens.** An engine started at login
+  once served an empty Glowbo for hours without ever loading the config, and under
+  pythonw its errors went nowhere. Now a failed start exits (the tray restarts
   it), an unreadable config is retried, set aside or refused (never run blank over it),
   `config.backup.json` keeps the last good copy, and pythonw's stderr goes to
   `engine-errors.log`. `tools/test_config_safety.py` covers it.
+- **Who may use the engine is `access.py`, applied by `server.guard`.** This PC and
+  `tailscale serve` (loopback with a *.ts.net Host) are trusted. Other devices need the
+  access code (cookie, `?key=` or `X-Glowbo-Key`), and only from private addresses.
+  Browser requests started by another website are refused (Origin, Sec-Fetch-Site), and a
+  loopback request with an unknown Host (DNS rebinding) counts as another device. Never
+  put `access_code` or `device_token` in the snapshot: other devices receive it.
+  `tools/test_access.py` covers it.
+- **Never put a URL with a token in an error.** `describe()` keeps only the host, since
+  errors reach the UI and the log (Nanoleaf puts its token in the URL path).
 - **Schedules only fire while the engine runs.** Bulb-side timers (an unexplored GATT
   service) would make them work with the PC off.

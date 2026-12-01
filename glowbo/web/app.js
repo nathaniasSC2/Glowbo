@@ -22,11 +22,19 @@ const SCENES = [
 let state = null;
 let ws = null;
 let live = false;
+let access = null; // {allowed, local, network, code?, urls?} from /api/access
 const cards = new Map();
 
 /* ------------------------------------------------------------ transport */
 
-function connect() {
+async function checkAccess() {
+  try { access = await (await fetch('/api/access', { cache: 'no-store' })).json(); } catch { /* engine down */ }
+  return access;
+}
+
+async function connect() {
+  const a = await checkAccess();
+  if (a && !a.allowed) { live = false; renderConn(); askCode(); return; }
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onopen = () => { live = true; renderConn(); };
   ws.onclose = () => { live = false; renderConn(); setTimeout(connect, 1500); };
@@ -327,7 +335,11 @@ function rename(id) {
 
 function renderConn() {
   const el = $('#conn');
-  if (!live) { el.textContent = 'App not running · retrying…'; el.classList.add('down'); return; }
+  if (!live) {
+    el.textContent = access && !access.allowed ? 'Needs the access code' : 'App not running · retrying…';
+    el.classList.add('down');
+    return;
+  }
   el.classList.remove('down');
   if (!state) { el.textContent = 'Connected'; return; }
   const n = state.lights.length, up = state.lights.filter(l => l.status === 'connected').length;
@@ -512,7 +524,9 @@ const hexRgb = h => { const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 
 
 async function loadMoods() {
   try {
-    moodData = await (await fetch('/api/moods')).json();
+    const r = await fetch('/api/moods');
+    if (!r.ok) throw new Error(r.status); // not signed in yet
+    moodData = await r.json();
   } catch {
     setTimeout(loadMoods, 3000);
     return;
@@ -637,7 +651,9 @@ const cueCards = new Map();
 
 async function loadCues() {
   try {
-    cueData = await (await fetch('/api/cues')).json();
+    const r = await fetch('/api/cues');
+    if (!r.ok) throw new Error(r.status);
+    cueData = await r.json();
   } catch {
     setTimeout(loadCues, 3000);
     return;
@@ -692,7 +708,7 @@ async function loadCues() {
 }
 
 function cueUrl(id) {
-  const key = state && state.settings && state.settings.api_key_set ? '?key=YOUR_KEY' : '';
+  const key = access && !access.local ? '?key=ACCESS-CODE' : ''; // scripts on other devices need the code
   return `${location.origin}/api/cue/${id}${key}`;
 }
 
@@ -808,6 +824,66 @@ function renderSettings() {
   const st = $('#startup');
   if (idle(st)) st.checked = !!s.startup;
   setVal($('#idleRelease'), String(s.idle_release_min));
+  renderNetwork(s);
+}
+
+const NET_HINT = 'Use Glowbo from your phone or another computer on your home network or Tailscale. ' +
+  'Each device enters an access code once.';
+let lastNet = null;
+
+function renderNetwork(s) {
+  const remote = !!(access && !access.local);
+  const on = !!s.network;
+  if (on !== lastNet) { // the addresses and code come from /api/access once Glowbo is listening
+    const first = lastNet === null;
+    lastNet = on;
+    if (!first) setTimeout(() => checkAccess().then(() => state && renderSettings()), 700);
+  }
+  $('#netSwitch').hidden = remote;
+  const net = $('#network');
+  if (idle(net)) net.checked = on;
+  $('#netHint').textContent = remote ? "You're using Glowbo from another device. To turn this off, use the PC." : NET_HINT;
+  const show = on && !remote && !!(access && access.network);
+  $('#netInfo').hidden = !show;
+  if (show) {
+    const host = $('#netUrls');
+    host.replaceChildren(...(access.urls || []).map(u => {
+      const row = document.createElement('div');
+      const lbl = document.createElement('span');
+      lbl.className = 'lbl';
+      lbl.textContent = u.label;
+      const a = document.createElement('a');
+      a.href = u.url; a.textContent = u.url; a.target = '_blank'; a.rel = 'noreferrer';
+      row.append(lbl, a);
+      return row;
+    }));
+    if (!(access.urls || []).length) host.textContent = 'No home network found yet.';
+    $('#netCode').textContent = access.code || '';
+  }
+  $('#where').textContent = on ? 'this PC and your network' : 'this PC only';
+}
+
+function askCode() {
+  const dlg = $('#codeDlg');
+  if (!dlg.open) dlg.showModal();
+  $('#codeIn').focus();
+}
+
+function wireCode() {
+  const dlg = $('#codeDlg');
+  dlg.addEventListener('cancel', e => e.preventDefault()); // nothing works until it's signed in
+  $('#codeForm').onsubmit = async e => {
+    e.preventDefault();
+    $('#codeErr').textContent = '';
+    let res;
+    try {
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: $('#codeIn').value }) });
+      res = await r.json();
+    } catch { res = { error: "Can't reach Glowbo right now." }; }
+    if (res.ok) { dlg.close(); $('#codeIn').value = ''; connect(); }
+    else $('#codeErr').textContent = res.error || "That code didn't work.";
+  };
 }
 
 function wireSettings() {
@@ -817,11 +893,16 @@ function wireSettings() {
   const ir = $('#idleRelease');
   trackBusy(ir);
   ir.onchange = () => send({ type: 'settings', idle_release_min: +ir.value });
-  $('#apiKeySave').onclick = () => {
-    send({ type: 'settings', api_key: $('#apiKey').value });
-    toast($('#apiKey').value ? 'API key saved: cue URLs now need ?key=' : 'API key removed');
-    $('#apiKey').value = '';
+  const net = $('#network');
+  trackBusy(net);
+  net.onchange = () => send({ type: 'settings', network: net.checked });
+  $('#netNew').onclick = () => {
+    if (!confirm('Make a new access code? Every other device will need to enter it again.')) return;
+    send({ type: 'settings', new_code: true });
+    setTimeout(() => checkAccess().then(() => state && renderSettings()), 500);
   };
+  setInterval(() => { if (state && state.settings.network && access && access.local) checkAccess().then(renderSettings); },
+    30000); // addresses change (Wi-Fi, Tailscale coming up)
   $('#quitBtn').onclick = () => { if (confirm('Quit Glowbo? Schedules stop until you start it again.')) send({ type: 'quit' }); };
 }
 
@@ -947,6 +1028,7 @@ wireTop();
 wireSync();
 wireRules();
 wireSettings();
+wireCode();
 wireMoods();
 wireAdd();
 connect();

@@ -4,4 +4,3 @@ numpy>=2
 mss>=9
 soundcard>=0.4.4
 zeroconf>=0.130
-openrgb-python>=0.2.15

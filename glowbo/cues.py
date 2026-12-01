@@ -279,7 +279,7 @@ class CueRunner:
         cid = ALIASES.get(str(cue).lower(), str(cue).lower())
         if cid not in CUES:
             raise ValueError(f"unknown cue {cue!r}; try: {', '.join(CUES)}")
-        params = {"color": parse_colour(color), "times": int(times) if times else None,
+        params = {"color": parse_colour(color), "times": max(1, min(20, int(times))) if times else None,
                   "seconds": min(120.0, float(seconds)) if seconds else None}
         item = {"cue": cid, "lights": lights, "params": params, "intensity": clamp(float(intensity or 1), 0.1, 1.0),
                 "count": 1, "source": source, "at": time.time()}

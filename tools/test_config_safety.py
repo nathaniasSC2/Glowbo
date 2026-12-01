@@ -24,8 +24,8 @@ from glowbo import manager as M  # noqa: E402
 M.time.sleep = lambda _s: None  # the retries back off; no need to wait in a test
 
 CONFIG = {
-    "lights": [{"kind": "hue-ble", "address": "F6:8A:74:3A:2C:16", "name": "Bedroom"},
-               {"kind": "hue-ble", "address": "DA:4D:A3:65:B7:6F", "name": "Rumpus Room"}],
+    "lights": [{"kind": "hue-ble", "address": "AA:BB:CC:00:00:01", "name": "Desk"},
+               {"kind": "hue-ble", "address": "AA:BB:CC:00:00:02", "name": "Shelf"}],
     "settings": {"idle_release_min": 15},
     "mood": {"opts": {"mood": "lava-lamp"}},
 }

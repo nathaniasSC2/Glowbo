@@ -180,11 +180,17 @@
         <option value="30">30 min</option><option value="60">1 hour</option>
       </select>
     </div>
-    <div class="set-row">
-      <div class="grow"><b>API key</b><div class="small muted">Optional. When set, the HTTP API and cue URLs need
-        <code>?key=…</code>. Glowbo only listens on this PC (and your tailnet if you published it).</div></div>
-      <input id="apiKey" type="password" placeholder="none" autocomplete="off">
-      <button id="apiKeySave" class="ghost">Save</button>
+    <div class="set-row wrap">
+      <div class="grow"><b>Other devices</b><div class="small muted" id="netHint"></div></div>
+      <label class="switch" id="netSwitch"><input type="checkbox" id="network"><span></span></label>
+      <div class="net-info" id="netInfo" hidden>
+        <div class="small muted">On your phone or another computer, open one of these:</div>
+        <div id="netUrls" class="net-urls"></div>
+        <div class="net-code"><span class="small muted">Access code</span><code id="netCode"></code>
+          <button id="netNew" class="ghost">New code</button></div>
+        <div class="small muted">A new code signs every other device out. If Windows asks, let Glowbo through
+          the firewall on private networks.</div>
+      </div>
     </div>
     <div class="set-row">
       <div class="grow"><b>Quit Glowbo</b><div class="small muted">Stops the background app and releases the lights.</div></div>
@@ -192,13 +198,13 @@
     </div>
   </section>
  </aside>
-  <footer class="small muted">Glowbo · local only · <span id="apiHint">API: POST /api/command</span></footer>
+  <footer class="small muted">Glowbo · <span id="where">this PC only</span> · <span id="apiHint">API: POST /api/command</span></footer>
 </main>
 
 <dialog id="addDlg">
   <h2>Add lights</h2>
-  <p class="muted small">Scan finds Hue Bluetooth bulbs plus WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge,
-    Home Assistant and OpenRGB on your network. Some need a button press or a token first, and Glowbo tells you which.</p>
+  <p class="muted small">Scan finds Hue Bluetooth bulbs plus WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge
+    and Home Assistant lights on your network. Some need a button press or a token first, and Glowbo tells you which.</p>
   <details class="hint-box"><summary>Pairing a Hue Bluetooth bulb</summary>
     <ol class="steps">
       <li>On your phone: Hue app → Settings → Voice assistants → Amazon Alexa → <b>Make discoverable</b>.</li>
@@ -248,6 +254,18 @@
       <button type="submit" class="primary">Save</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="codeDlg">
+  <h2>Enter the access code</h2>
+  <p class="muted small">You'll find it on the PC, in Glowbo's Settings under Other devices. You only need it once on
+    this device.</p>
+  <form id="codeForm" class="code-form">
+    <input id="codeIn" placeholder="ABCD-2345" maxlength="12" required autocomplete="off" autocapitalize="characters"
+      spellcheck="false" aria-label="Access code">
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+  <div class="small bad-text" id="codeErr"></div>
 </dialog>
 
 <div id="toast" class="toast" hidden></div>

@@ -1,6 +1,9 @@
-# Builds dist\Glowbo-<version>-windows-x64.zip:
-#   Glowbo.exe            the tray app (Rust)
-#   engine\               the Python engine, frozen with PyInstaller (no Python needed)
+# Builds dist\Glowbo-<version>-windows-x64.zip (plus a .sha256 file):
+#   Glowbo.exe                the tray app (Rust)
+#   engine\                   the Python engine, frozen with PyInstaller (no Python needed)
+#   THIRD-PARTY-NOTICES.txt   everything bundled, with its license
+# Dependencies come from packaging\requirements-release.txt (exact versions, hashes checked)
+# and tray\Cargo.lock (--locked).
 # Used by .github/workflows/release.yml and runnable locally: .\packaging\build_release.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -14,7 +17,7 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
     if (Get-Command py -ErrorAction SilentlyContinue) { & py -3.13 -m venv $venv } else { & python -m venv $venv }
 }
 $py = "$venv\Scripts\python.exe"
-& $py -m pip install -q --disable-pip-version-check -r requirements.txt pyinstaller
+& $py -m pip install -q --disable-pip-version-check --require-hashes -r packaging\requirements-release.txt
 if ($LASTEXITCODE) { throw "pip install failed" }
 
 & $py tools\check_moods.py
@@ -27,11 +30,11 @@ if ($LASTEXITCODE) { throw "music mood check failed" }
     --icon "$root\tray\glowbo.ico" `
     --add-data "$root\glowbo\web;glowbo\web" `
     --collect-all soundcard --collect-submodules bleak --collect-submodules winrt `
-    --collect-submodules zeroconf --collect-submodules openrgb `
+    --collect-submodules zeroconf --exclude-module openrgb `
     packaging\engine_entry.py
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 
-cargo build --release --manifest-path tray\Cargo.toml
+cargo build --release --locked --manifest-path tray\Cargo.toml
 if ($LASTEXITCODE) { throw "cargo build failed" }
 
 $out = "dist\Glowbo"
@@ -40,6 +43,10 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item "tray\target\release\glowbo-tray.exe" "$out\Glowbo.exe"
 Copy-Item -Recurse "build\pyi\glowbo-engine" "$out\engine"
 Copy-Item README.md, LICENSE $out
+& $py packaging\notices.py "$out\THIRD-PARTY-NOTICES.txt"
+if ($LASTEXITCODE) { throw "notices failed" }
 $zip = "dist\Glowbo-$version-windows-x64.zip"
 Compress-Archive -Path "$out\*" -DestinationPath $zip -Force
-Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+"$hash  $(Split-Path -Leaf $zip)" | Out-File -Encoding ascii "$zip.sha256"
+Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, sha256 $hash)"
