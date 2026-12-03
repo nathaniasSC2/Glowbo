@@ -52,8 +52,12 @@ write the score yourself as a tuple of `Mv(...)` movements: each can change the 
 energy (or a crescendo), tempo, palette focus, sparkle density and accents, or play a
 custom `fn(t, i, n)`. Aurora and the Christmas pair are worked examples.
 
-Keep it calm. Shade, don't cut: far-apart colours already blend round the colour wheel,
-and `via=` (or `_via` in a custom fn) routes a transition through a chosen shade.
+Keep it calm, and keep to the mood's own colours (the vibe rule in `moods.py`).
+Shades of one colour blend into each other. Between far-off colours, a light fades
+softly down and comes back up in the new colour, so it never passes through a hue the
+mood doesn't own (red and green never through yellow). If a mood should flow through
+in-between colours, give them to it: in the palette, `via=` or `colours=`. Christmas
+Lights is the worked example of a light moving between shades of its own colour.
 
 Every mood can also react to music (`sync/mood.py`): the runner picks movements by the
 song's loudness (`Mv` energies matter here) and layers band pulses, beat swells and
@@ -67,8 +71,9 @@ Then run the offline check, which needs no bulbs:
 ```
 
 It plays every score on 1–4 bulbs and fails on bad values, sparkles that overlap,
-moods that flash without being tagged `flashes` or `glitchy`, and scores more jarring
-than their own theme (it measures the pace of change of what you'd actually see). Shuffle and Surprise
+moods that flash without being tagged `flashes` or `glitchy`, moods that show colours
+they don't own, and scores more jarring than their own theme (it measures the pace of
+change of what you'd actually see). Shuffle and Surprise
 me skip moods tagged `flashes` or `guide`.
 
 ## Adding a kind of light

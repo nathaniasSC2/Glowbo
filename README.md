@@ -19,7 +19,8 @@ WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge and Home Assistant lights, all a
   needed.
 - **Moods.** These are 55 slow light shows, such as Aurora, Campfire, Thunderstorm and
   Christmas Lights.
-  - Each mood unfolds over a few minutes and changes gently, never jarring.
+  - Each mood unfolds over a few minutes in its own colours, and changes gently, never
+    jarring.
   - Any mood can also react to your music.
 - **Stream alerts.** Subs, raids, wins and more light up your room on camera. Streamer.bot,
   Stream Deck, OBS or your own scripts trigger them with a simple link.

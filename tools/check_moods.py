@@ -6,6 +6,8 @@ own update rate and fails on:
   - a Sparkle whose duration doesn't fit its slot (events would overlap), in the theme
     or in any movement;
   - a mood that snaps (sends a hard cut) without being tagged "flashes" or "glitchy";
+  - colours a mood doesn't own: more than 2% of the time on a hue over VIBE_TOL from
+    every one of its own hues, or ever over 45 degrees (red and green through yellow);
   - an arrangement that's more jarring than its own theme. "Pace" is how fast what you
     see changes (colour times brightness, in OKLab units per second), at the 99th
     percentile and at the single worst moment, ignoring tagged flashes. A score may
@@ -25,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from glowbo.moods import CATEGORIES, MOOD_LIST, MOODS, Mood, to_oklab  # noqa: E402
+from glowbo.moods import CATEGORIES, GREY_C, MOOD_LIST, MOODS, VIBE_TOL, Mood, _gap, _lch, to_oklab  # noqa: E402
 
 SNAP_OK = {"flashes", "glitchy"}
 RATIO, ALLOW_P99, ALLOW_MAX = 1.6, 0.08, 0.15  # score vs theme
@@ -71,6 +73,30 @@ def pace(m: Mood, start: float, seconds: float, ns=(1, 2, 3, 4)):
     return out, snaps, lo, hi, frames, bad
 
 
+VIBE_SHARE, VIBE_WORST = 0.02, 45.0  # most of the time on its own hues, never far off them
+
+
+def off_vibe(m: Mood) -> tuple[float, float]:
+    """(share of visible, colourful frames off the mood's own hues, worst distance in
+    degrees) over a full loop on two bulbs."""
+    if m.motion == "hue" or not m._vibe:
+        return 0.0, 0.0
+    start, total = (m.loop * 3, m.loop) if m.loop else (0.0, 300.0)
+    off = seen_n = 0
+    worst = 0.0
+    for k in range(int(total * 2)):
+        for i in range(2):
+            rgb, b, _ = m.frame(start + k / 2, i, 2)
+            _, c, h = _lch(to_oklab(rgb))
+            if b < 0.08 or c < GREY_C:
+                continue
+            seen_n += 1
+            d = min(_gap(h, v) for v in m._vibe)
+            worst = max(worst, d)
+            off += d > VIBE_TOL
+    return off / max(seen_n, 1), worst
+
+
 def p99(v: list[float]) -> float:
     return v[int(len(v) * 0.99)] if v else 0.0
 
@@ -98,6 +124,9 @@ def main() -> int:
         if bad:
             problems.append(f"{m.id}: {bad}")
         worst = paces[-1] if paces else 0.0
+        share, far = off_vibe(m)
+        if share > VIBE_SHARE or far > VIBE_WORST:
+            problems.append(f"{m.id}: shows colours it doesn't own ({100 * share:.1f}% off its hues, up to {far:.0f} deg)")
         if snaps and not set(m.tags) & SNAP_OK:
             problems.append(f"{m.id}: snaps {snaps} times but isn't tagged flashes/glitchy")
         ref = ""

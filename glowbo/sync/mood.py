@@ -32,7 +32,7 @@ import time
 from typing import TYPE_CHECKING
 
 from .. import protocol as P
-from ..moods import MOODS, _lerp3, _mix_rgb, clamp, ease, from_oklab, to_oklab
+from ..moods import MOODS, clamp, ease, fading, from_oklab, to_oklab
 from .music import AudioListener
 
 if TYPE_CHECKING:
@@ -91,6 +91,7 @@ class MoodSync:
         self._beat_at = -1e9
         self._beats = 0
         self._glint_at = -1e9
+        self._fade = 1.0  # how far the current frame is dimmed by a colour change (moods.fading)
         self._glint_light = 0
         self._treble_avg = 0.0
         self._sec: int | None = None  # the movement the music picked (None: follow the score)
@@ -325,8 +326,11 @@ class MoodSync:
 
     def _frame(self, mood, i: int, n: int):
         if self._sec is None:
-            return mood.frame(self._t, i, n)
+            out = mood.frame(self._t, i, n)
+            self._fade = fading()
+            return out
         rgb, level, sharp = mood.section_frame(self._sec, self._t, self._t - self._sec_since, self._lap, i, n)
+        self._fade = fading()
         if self._prev is not None:
             f = (self._t - self._fade_t0) / self._fade_dur
             if f >= 1.0:
@@ -334,8 +338,15 @@ class MoodSync:
             else:
                 k, since, lap = self._prev
                 r2, l2, s2 = mood.section_frame(k, self._t, self._t - since, lap, i, n)
-                w = ease(f)
-                rgb, level, sharp = _mix_rgb(r2, rgb, w), l2 + (level - l2) * w, sharp or s2
+                self._fade = min(self._fade, fading())
+                cur, cur_since, cur_lap = self._sec, self._sec_since, self._lap
+                x = mood.handover(("music", k, since, lap, cur, cur_since, i, n),
+                                  lambda tt: mood.section_frame(k, tt, tt - since, lap, i, n),
+                                  lambda tt: mood.section_frame(cur, tt, tt - cur_since, cur_lap, i, n),
+                                  self._fade_t0, self._fade_dur)
+                rgb, level = mood.crossfade(r2, l2, rgb, level, ease(f), x)
+                self._fade = min(self._fade, fading())
+                sharp = sharp or s2
         return rgb, level, sharp
 
     def _tick(self, now: float, dim: float = 1.0) -> float:
@@ -359,7 +370,7 @@ class MoodSync:
         for i, light in enumerate(lights):
             rgb, level, sharp = self._frame(mood, i, n)
             if steering:
-                rgb, level = self._dance(music, amt, now, rgb, level, bands.get(light.address, "bass"),
+                rgb, level = self._dance(mood, music, amt, now, rgb, level, bands.get(light.address, "bass"),
                                          i, n, accent, glint_lab)
             xy = P.rgb_to_xy(*rgb)
             bri = 1 + 253 * clamp(level * self.opts["brightness"] * dim)
@@ -372,12 +383,16 @@ class MoodSync:
             light.set(xy=xy, rgb=rgb, bri=bri, transition=trans)
         return 1.0 / rate
 
-    def _dance(self, music: dict, amt: float, now: float, rgb, level: float, band: str, i: int, n: int,
+    def _dance(self, mood, music: dict, amt: float, now: float, rgb, level: float, band: str, i: int, n: int,
                accent, glint_lab):
         """The music's layer over one light's frame: its band's pulse, the section's size,
-        beat swells and hi-hat glints. All of it scales with `amt`."""
+        beat swells and hi-hat glints. All of it scales with `amt`. Beats and glints only
+        lean towards the accent along the mood's own shades (the vibe rule); a light that
+        is a far-off colour just brightens."""
         floor = music["floor"]
-        peak = min(1.0, max(level * 2.2, level + 0.25))  # where a beat lands, relative to the mood
+        # where a beat lands, relative to the mood; a light dimmed far below the mood's usual
+        # level is mid-fade between two colours, and a beat doesn't lift that into view
+        peak = level + (min(1.0, max(level * 2.2, level + 0.25)) - level) * self._fade
         level *= 1.0 - amt * music["hit"] * 0.45  # headroom, so beats show even on bright moods
         pulse = (floor + (1 - floor) * self._band_env.get(band, 0.0)) / (floor + (1 - floor) * 0.55)
         level *= 1.0 + amt * (pulse - 1.0)
@@ -387,14 +402,14 @@ class MoodSync:
         if since < 2.0:
             h = math.exp(-since / music["decay"]) * music["hit"] * amt
             if h > 0.01:
-                lab = _lerp3(to_oklab(rgb), accent, music["mix"] * h / music["hit"])
+                lab = mood._toward(to_oklab(rgb), accent, music["mix"] * h / music["hit"])
                 level += (max(peak, level) - level) * h
         if glint_lab is not None and i == self._glint_light % n:
             g = now - self._glint_at
             if g < 1.0:
                 e = math.exp(-g / 0.25) * music["glint"] * amt
                 if e > 0.01:
-                    lab = _lerp3(lab if lab is not None else to_oklab(rgb), glint_lab, 0.5 * e)
+                    lab = mood._toward(lab if lab is not None else to_oklab(rgb), glint_lab, 0.5 * e)
                     level += (1.0 - level) * 0.6 * e
         return (from_oklab(lab) if lab is not None else rgb), clamp(level, 0.01, 1.0)
 

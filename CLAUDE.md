@@ -22,8 +22,16 @@ bulbs without asking the person in the room first.
 - `tools/test_backends.py` runs every backend against `tools/fake_lights.py`. Keep it
   green and extend it with each new backend.
 - Moods (`moods.py`) are a theme plus a score of movements (`Mv`), arranged by style or
-  hand-written. The rule is never jarring: `tools/check_moods.py` fails any score whose
-  pace beats its theme's, so run it after touching a mood or the arrangement code.
+  hand-written. Two rules, both enforced by `tools/check_moods.py` (run it after touching
+  a mood or the arrangement code):
+  - never jarring: no score's pace may beat its theme's;
+  - the vibe rule: a mood shows only its own colours (palette, `via`, sparkle, accents,
+    `colours=`) and shades of them. Every colour change goes through `Mood._shade`,
+    `_toward` or `crossfade`, which fade through a dim glow (`_cross`) between colour
+    families instead of sweeping through hues the mood doesn't own.
+  - Anything that brightens (swells, sparkles, beats) scales by `fading()`, so it never
+    lifts a colour change into view. Movement crossfades decide once per crossfade
+    whether to hand over between families (`handover`), so they never flicker.
 - Any mood can react to music (`opts.music`): `sync/mood.py` shares music sync's
   `AudioListener`, conducts the score by section loudness and layers beats over the
   mood. `tools/check_music_moods.py` tests it with a synthetic song.

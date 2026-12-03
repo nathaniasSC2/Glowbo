@@ -19,10 +19,11 @@ an arrangement varies a melody.
 Styles (ambient, fire, neon, prism, chill, festive) arrange most moods automatically;
 the flagships (Aurora, Thunderstorm and the Christmas pair) have hand-written scores.
 
-The rule throughout is that nothing is jarring: no cuts, no dips to black, no muddy
-in-betweens. Colours whose hues sit far apart shade round the colour wheel instead of
-through grey (pink to cyan goes through violet and blue), and transitions between them
-slow down through the shade in the middle so you get to see it.
+Two rules hold throughout. Nothing is jarring: no cuts, no dips to black, no muddy
+in-betweens. And a mood only shows its own colours and shades of them (the vibe rule,
+below): a change between two of its colours goes round the colour wheel only through
+hues the mood owns, and otherwise the light eases down to a dim glow, changes, and comes
+back up, the way a string of lights fades. Red and green never pass through yellow.
 
 Everything is a pure function of time, ``frame(t, i, n) -> (rgb, brightness, sharp)``
 for light ``i`` of ``n``. That keeps it deterministic, so the UI previews come from the
@@ -167,6 +168,87 @@ def _seg(a, b, f: float):
 
 def _mix_rgb(a, b, f: float):
     return from_oklab(_blend(to_oklab(a), to_oklab(b), clamp(f)))
+
+
+# ---------------------------------------------------------------- colour: the vibe rule
+# A mood only ever shows its own colours and shades of them. Going from one of its
+# colours to another takes the way round the colour wheel only if every hue on that way
+# is one of the mood's own (Aurora's green, teal, blue and violet). Otherwise the light
+# fades down on the old colour and comes back up on the new one, like a string of
+# lights, so red and green never pass through yellow.
+
+VIBE_TOL = 28.0  # degrees a shade may sit from the nearest of the mood's own hues
+GREY_C = 0.06  # OKLab chroma below which a colour reads as white or grey, not a hue
+CROSS_FLOOR = 0.1  # how far a light dims while it changes to a far-off colour
+_FADE = [1.0]  # the deepest fade in the frame being computed (1 = none): swells and beats wait for it
+
+
+def fading() -> float:
+    """How far the frame just computed is dimmed by a fade between far-off colours (1 =
+    not at all). Brightening layers (swells, sparkles, beats) hold back by this much, so
+    they never lift a colour change into view."""
+    return _FADE[0]
+
+
+def _lch(lab) -> tuple[float, float, float]:
+    return lab[0], math.hypot(lab[1], lab[2]), math.degrees(math.atan2(lab[2], lab[1])) % 360.0
+
+
+def _gap(h1: float, h2: float) -> float:
+    return abs((h1 - h2 + 180.0) % 360.0 - 180.0)
+
+
+def _crossness(a, b, vibe: list) -> float:
+    """0..1: how far off the mood's own hues the way from a to b would stray. 0 = the
+    way is all the mood's own shades; 1 = it passes a hue the mood doesn't have."""
+    _, ca, ha = _lch(a)
+    _, cb, hb = _lch(b)
+    colourful = clamp((min(ca, cb) - 0.6 * GREY_C) / (0.8 * GREY_C))  # whites and greys go anywhere
+    if colourful <= 0.0 or not vibe or _gap(ha, hb) <= 2 * VIBE_TOL:
+        return 0.0
+    d = (hb - ha + 180.0) % 360.0 - 180.0
+    worst = max(min(_gap(ha + d * k / 8, v) for v in vibe) for k in range(1, 8))
+    return clamp((worst - VIBE_TOL) / 12.0) * colourful
+
+
+def _families(hues: list) -> list[int]:
+    """Group a mood's own hues into colour families: hues within 2 x VIBE_TOL of a
+    neighbour belong together (Aurora's green, teal, blue and violet are one family;
+    Christmas red and green are two). Returns each hue's family number."""
+    n = len(hues)
+    if n == 0:
+        return []
+    order = sorted(range(n), key=lambda k: hues[k])
+    fam = [0] * n
+    f = 0
+    for j in range(1, n):
+        if hues[order[j]] - hues[order[j - 1]] > 2 * VIBE_TOL:
+            f += 1
+        fam[order[j]] = f
+    if f > 0 and 360.0 - hues[order[-1]] + hues[order[0]] <= 2 * VIBE_TOL:  # round past 0 degrees
+        last = fam[order[-1]]
+        fam = [0 if x == last else x for x in fam]
+    return fam
+
+
+def _dip(d: float) -> float:
+    """0..1 brightness along a fade, d = 0 at its dimmest, 1 at either end: an even slope
+    down and up (the gentlest way to reach the bottom in the time there is), rounded off
+    at the bottom so the change happens while it's dim."""
+    return clamp(d) ** 1.3
+
+
+def _cross(a, b, f: float):
+    """(OKLab colour, brightness factor) part way through a change to a far-off colour:
+    the light eases down to a dim glow on the old colour, changes while it's dim, and
+    eases back up on the new one. No in-between hue ever shows."""
+    d = abs(clamp(f) - 0.5) * 2.0  # 0 in the middle, 1 at either end
+    level = CROSS_FLOOR + (1.0 - CROSS_FLOOR) * _dip(d)
+    w = ease(clamp((f - 0.46) / 0.08))  # the change itself, at the dimmest moment
+    lab = _lerp3(a, b, w)
+    fade = 1.0 - 0.65 * math.sin(math.pi * w)  # and it drops most of its colour while it changes
+    _FADE[0] = min(_FADE[0], level)
+    return (lab[0], lab[1] * fade, lab[2] * fade), level
 
 
 def _sample(pal: list, p: float, cyclic: bool = True):
@@ -337,7 +419,12 @@ class Mood:
     fn: object = field(default=None, repr=False)  # custom theme: fn(t, i, n) -> (rgb, level, sharp)
     style: str = ""  # arrangement style; "" = by category, "none" = play the theme as it is
     score: tuple | None = None  # hand-written movements; None = arranged by the style
+    colours: tuple[str, ...] = ()  # more of the mood's own colours (a custom fn's), for the vibe rule
     seed: int = field(default=0, init=False)
+    _own: tuple = field(default=(), init=False, repr=False)  # every colour the mood owns
+    _vibe: list = field(default_factory=list, init=False, repr=False)  # their hues, in degrees
+    _fam: list = field(default_factory=list, init=False, repr=False)  # each hue's colour family
+    _xcache: dict = field(default_factory=dict, init=False, repr=False)  # handover decisions
     loop: float = field(default=0.0, init=False)  # seconds per lap of the score; 0 = no score
     _lab: list = field(default_factory=list, init=False, repr=False)
     _spark_lab: tuple | None = field(default=None, init=False, repr=False)
@@ -352,6 +439,13 @@ class Mood:
             self._spark_lab = to_oklab(hex_rgb(self.sparkle.color))
         if self.via:
             self._via_lab = to_oklab(hex_rgb(self.via))
+        own = list(self.palette) + [self.via] + [self.sparkle.color if self.sparkle else ""] + list(self.colours)
+        own.append(self.accent)
+        for mv in self.score or ():
+            own += list(mv.palette) + [mv.accent_color]
+        self._own = tuple(dict.fromkeys(c for c in own if c))
+        self._vibe = [h for _, c, h in (_lch(to_oklab(hex_rgb(x))) for x in self._own) if c >= GREY_C]
+        self._fam = _families(self._vibe)
         style = self.style or STYLE_OF_CAT.get(self.cat, "ambient")
         if self.score == () or (self.score is None and (style == "none" or "guide" in self.tags)):
             return
@@ -370,6 +464,7 @@ class Mood:
     def frame(self, t: float, i: int, n: int) -> tuple[tuple[float, float, float], float, bool]:
         """Colour (sRGB 0..255), brightness 0..1, and whether this frame should snap
         (a flash) rather than glide."""
+        _FADE[0] = 1.0
         if self._sections:
             return self._arranged(t, i, n)
         if self.fn is not None:
@@ -386,12 +481,105 @@ class Mood:
         tail = local - (sec.dur - sec.trans)
         if tail > 0.0:  # crossfade into the next movement
             k2, lap2 = (k + 1, lap) if k + 1 < len(self._sections) else (0, lap + 1)
-            rgb2, level2, sharp2 = self._sections[k2].play(t, local - sec.dur, lap2, i, n)
-            f = ease(tail / sec.trans)
-            rgb = _mix_rgb(rgb, rgb2, f)
-            level += (level2 - level) * f
+            nxt = self._sections[k2]
+            rgb2, level2, sharp2 = nxt.play(t, local - sec.dur, lap2, i, n)
+            base = lap * self.loop + sec.start  # local time 0 of this movement
+            x = self.handover((k, lap, i, n),
+                              lambda tt: sec.play(tt, tt - base, lap, i, n),
+                              lambda tt: nxt.play(tt, tt - base - sec.dur, lap2, i, n),
+                              base + sec.dur - sec.trans, sec.trans)
+            rgb, level = self.crossfade(rgb, level, rgb2, level2, ease(tail / sec.trans), x)
             sharp = sharp or sharp2
         return rgb, clamp(level, 0.01, 1.0), sharp
+
+    def handover(self, key, play_a, play_b, t0: float, dur: float) -> float:
+        """0..1: whether a crossfade from play_a(t) to play_b(t), over t0..t0 + dur, ever
+        has a light in two different colour families. Decided once per crossfade and
+        light, so the crossfade's shape never flickers as the colours move."""
+        x = self._xcache.get(key)
+        if x is None:
+            saved = _FADE[0]
+            x = max(self._far(to_oklab(play_a(t0 + dur * s / 8)[0]), to_oklab(play_b(t0 + dur * s / 8)[0]))
+                    for s in range(9))
+            _FADE[0] = saved
+            if len(self._xcache) > 2048:
+                self._xcache.clear()
+            self._xcache[key] = x
+        return x
+
+    def crossfade(self, rgb_a, la: float, rgb_b, lb: float, f: float, x: float):
+        """Hand a light over from one frame to another (one movement to the next): (rgb,
+        level). x (from handover) is whether the two put it in different colour families.
+        Within a family it's an ordinary blend. Across families it fades down on the old
+        frame, changes at the dimmest moment, and comes back up on the new one."""
+        a, b = to_oklab(rgb_a), to_oklab(rgb_b)
+        lab, level = _blend(a, b, f), la + (lb - la) * f
+        if x <= 0.0:
+            return from_oklab(lab), level
+        lab2, g = _cross(a, b, f)
+        level2 = (la + (lb - la) * ease(clamp((f - 0.4) / 0.2))) * g
+        return from_oklab(_lerp3(lab, lab2, x)), level + (level2 - level) * x
+
+    # ------------------------------------------------------------ the vibe rule
+
+    def _family_of(self, hue: float) -> int:
+        j = min(range(len(self._vibe)), key=lambda k: _gap(hue, self._vibe[k]))
+        return self._fam[j]
+
+    def _far(self, a, b) -> float:
+        """0..1: whether a and b are in different colour families of this mood (or, in one
+        family that spans more than half the wheel, would go the short way round outside
+        it). Families don't flicker as colours move, so neither does anything built on
+        this. Whites and greys belong to every family."""
+        _, ca, ha = _lch(a)
+        _, cb, hb = _lch(b)
+        colourful = clamp((min(ca, cb) - 0.6 * GREY_C) / (0.8 * GREY_C))
+        if colourful <= 0.0 or not self._vibe or _gap(ha, hb) <= 2 * VIBE_TOL:
+            return 0.0
+        if self._family_of(ha) != self._family_of(hb):
+            return colourful
+        return _crossness(a, b, self._vibe)
+
+    def _shade(self, a, b, f: float):
+        """(OKLab colour, brightness factor) at progress f from a to b: straight between
+        shades, round the wheel through the mood's own hues, or a fade through a dim glow
+        when the way round would show a hue the mood doesn't have."""
+        x = self._far(a, b)
+        if x <= 0.0:
+            return _seg(a, b, f)
+        lab, g = _cross(a, b, f)
+        if x < 1.0:
+            lab0, g0 = _seg(a, b, f)
+            lab, g = _lerp3(lab0, lab, x), g0 + (g - g0) * x
+        return lab, g
+
+    def _toward(self, a, b, amount: float):
+        """a moved part of the way towards b (a sparkle, an accent, a beat), but only along
+        the mood's own shades: towards a far-off colour it stays put and just brightens."""
+        amount *= 1.0 - self._far(a, b)
+        if amount <= 0.0:
+            return a
+        return _blend(a, b, amount)
+
+    def mix(self, rgb_a, rgb_b, f: float):
+        """Crossfade two frames' colours by the vibe rule: (rgb, brightness factor)."""
+        lab, g = self._shade(to_oklab(rgb_a), to_oklab(rgb_b), clamp(f))
+        return from_oklab(lab), g
+
+    def _sample(self, pal: list, p: float, cyclic: bool = True):
+        """(OKLab colour, brightness factor) at position p along the palette."""
+        n = len(pal)
+        if n == 1:
+            return pal[0], 1.0
+        if cyclic:
+            x = (p % 1.0) * n
+            k = int(x)
+            a, b = pal[k % n], pal[(k + 1) % n]
+        else:
+            x = clamp(p) * (n - 1)
+            k = min(int(x), n - 2)
+            a, b = pal[k], pal[k + 1]
+        return self._shade(a, b, ease(x - k))
 
     def _theme(self, t: float, i: int, n: int):
         seed = self.seed + 131 * i
@@ -401,10 +589,16 @@ class Mood:
         sharp = False
         if self.sparkle:
             e = self.sparkle.env(t, seed + 977)
+            if self.sparkle.shape != "glow" and self.sparkle.phase(t, seed + 977)[0] >= 0.0:
+                sharp = True  # a flash snaps on and snaps back off, with no glide either way
             if e > 0.0:
-                lab = _lerp3(lab, self._spark_lab, e * self.sparkle.mix)
-                level += (max(level, self.sparkle.bri) - level) * e
                 sharp = self.sparkle.shape != "glow"
+                if sharp:  # a flash snaps straight to its colour, so nothing shows in between
+                    lab = _lerp3(lab, self._spark_lab, e * self.sparkle.mix)
+                else:
+                    lab = self._toward(lab, self._spark_lab, e * self.sparkle.mix)
+                # a light fading between two far-off colours (glow < 1) stays down until it's changed
+                level += (max(level, self.sparkle.bri * min(glow, 1.0)) - level) * e
         return from_oklab(lab), clamp(level, 0.01, 1.0), sharp
 
     def _colour(self, t: float, i: int, phase: float, seed: int):
@@ -414,15 +608,17 @@ class Mood:
         if m == "hue":
             return oklch(0.72, self.chroma, 360.0 * (t / self.period + phase)), 1.0
         if m == "flow":
-            return _sample(pal, t / self.period + phase)
+            return self._sample(pal, t / self.period + phase)
         if m == "wander":
-            return _sample(pal, _spread(fbm(t / self.period, seed)), cyclic=False)
+            return self._sample(pal, _spread(fbm(t / self.period, seed)), cyclic=False)
         if m == "swap":  # the lights trade two colours back and forth
             f = ease(0.5 - 0.5 * math.cos(TAU * t / self.period + math.pi * i))
             if self._via_lab and len(pal) > 1:  # through a chosen shade, lingering on it
                 f = _linger(f, 0.7)
-                return _via(pal[0], self._via_lab, pal[1], f), 1.0 + 0.1 * math.sin(math.pi * f) ** 2
-            return _seg(pal[0], pal[1 % len(pal)], f)
+                lab, g = (self._shade(pal[0], self._via_lab, 2 * f) if f < 0.5
+                          else self._shade(self._via_lab, pal[1], 2 * f - 1))
+                return lab, g * (1.0 + 0.1 * math.sin(math.pi * f) ** 2)
+            return self._shade(pal[0], pal[1 % len(pal)], f)
         if m in ("steps", "hop"):  # hold each colour, then move on
             n = len(pal)
             x = (t / self.period + phase) * n
@@ -431,10 +627,12 @@ class Mood:
                 a, b = int(_hash(k, seed) * n) % n, int(_hash(k + 1, seed) * n) % n
             else:
                 a, b = k % n, (k + 1) % n
-            return _seg(pal[a], pal[b], ease((x - k - 0.5) / 0.5))  # hold half, shade over the other half
+            # hold half, shade over the other half; a fade to a far-off colour takes three quarters
+            hold = 0.5 - 0.25 * self._far(pal[a], pal[b])
+            return self._shade(pal[a], pal[b], ease((x - k - hold) / (1.0 - hold)))
         if m == "split":  # each light owns a colour and drifts a little around it
             wobble = 0.12 * (fbm(t / self.period, seed) - 0.5)
-            return _sample(pal, ((i % len(pal)) + wobble) / len(pal))
+            return self._sample(pal, ((i % len(pal)) + wobble) / len(pal))
         return pal[i % len(pal)], 1.0
 
     def _level(self, t: float, phase: float, seed: int) -> float:
@@ -478,6 +676,7 @@ class Mood:
     def section_frame(self, k: int, t: float, local: float, lap: int, i: int, n: int):
         """One movement on its own, `local` seconds in: for a runner that picks the
         movement itself (music conducting the score)."""
+        _FADE[0] = 1.0
         rgb, level, sharp = self._sections[k].play(t, local, lap, i, n)
         return rgb, clamp(level, 0.01, 1.0), sharp
 
@@ -521,7 +720,7 @@ class Mood:
                        period=self.period * mv.tempo, pulse=mv.pulse or self.pulse,
                        pulse_period=self.pulse_period * mv.tempo,
                        flicker=min(0.8, self.flicker * mv.flicker), sparkle=sp, fn=None,
-                       style="none", score=())
+                       style="none", score=(), colours=self._own)
 
     def _pick(self, kind: str) -> str:
         """The palette's lightest ("light") or most colourful ("vivid") colour."""
@@ -546,6 +745,7 @@ class _Section:
     rubato, dynamics and accents applied."""
 
     def __init__(self, mood: Mood, mv: Mv, st: dict, src, start: float):
+        self.mood = mood
         self.name, self.src, self.start, self.dur = mv.name, src, start, mv.dur
         self.e0, self.e1 = mv.energy if isinstance(mv.energy, tuple) else (mv.energy, mv.energy)
         self.glo, self.ghi = st["gain"]
@@ -565,6 +765,7 @@ class _Section:
         self.mix = 0.4 if mv.accent == "comet" else 0.45
         self.lift = 0.6 if mv.accent == "comet" else 1.0
         self.peak = min(1.0, mood.bri[1] * 1.3 + 0.06)
+        self.typical = 0.5 * (mood.bri[0] + mood.bri[1])  # a light's usual level in this mood
 
     def play(self, t: float, local: float, lap: int, i: int, n: int):
         tt = t + lap * LAP_SHIFT
@@ -579,6 +780,7 @@ class _Section:
             f = q - k
             ts -= self.phrase * self.rubato * (0.5 * (k + f) - math.sin(TAU * f) / (2 * TAU))
             glow = 1.0 + 0.18 * self.rubato * (0.5 - 0.5 * math.cos(TAU * f)) ** 3
+        outer, _FADE[0] = _FADE[0], 1.0
         if v in ("unison", "canon", "chase"):
             rgb, level, sharp = self.src(ts, 0, n)
         elif v == "mirror":
@@ -587,6 +789,8 @@ class _Section:
             rgb, level, sharp = self.src(ts, (i + 1) % n, n)
         else:
             rgb, level, sharp = self.src(ts, i, n)
+        mine = _FADE[0]
+        _FADE[0] = min(outer, mine)
         e = self.e0 + (self.e1 - self.e0) * ease(local / self.dur)
         level *= glow * clamp(0.55 + 0.9 * e, self.glo, self.ghi)
         if v == "call":
@@ -597,8 +801,12 @@ class _Section:
             env = self._swell(local) if self.accent == "swell" else self._comet(local, lap, i, n)
             env *= ease(local / self.trans)  # accents come in once the crossfade is done
             if env > 0.002:
-                rgb = from_oklab(_lerp3(to_oklab(rgb), self.acc_lab, self.mix * env))
-                level += (max(level, self.peak) - level) * env * self.lift
+                rgb = from_oklab(self.mood._toward(to_oklab(rgb), self.acc_lab, self.mix * env))
+                # a light dimmed far below its usual level is mid-fade between two colours:
+                # the accent waits for it rather than lifting the change into view
+                # mid-fade between two colours (mine < 1) the accent's target sinks with the fade,
+                # so it never lifts the change into view or rushes in when it's done
+                level += (max(level, self.peak * mine) - level) * env * self.lift
         return rgb, level, sharp
 
     def _call(self, local: float, lap: int, i: int, n: int) -> float:
@@ -697,69 +905,99 @@ TEMPLATES = {"ambient": _ambient, "fire": _fire, "neon": _neon, "prism": _prism,
 # ---------------------------------------------------------------- seasonal pieces
 
 
-XMAS_RED, XMAS_GREEN, XMAS_GOLD = (255, 12, 8), (0, 255, 40), (255, 178, 70)
-HOLLY_GREEN, PINE = (0, 215, 45), (0, 135, 32)
-_XMAS_TWINKLE = Sparkle("#ffb246", 0.1, 3.0)
+# Christmas: rich reds and rich greens, never a colour in between. Each light lives in
+# one of them at a time and moves between its shades. A darker shade also glows dimmer,
+# because a bulb takes its brightness separately from its colour.
+XMAS_REDS = ("#ff2238", "#ff0000", "#e6001f", "#d4000a", "#c20018", "#a80012")  # cherry to ruby
+XMAS_GREENS = ("#1cff55", "#00ff22", "#00e03a", "#00c234", "#009a2b", "#007a24")  # bright holly to deep
+PINES = ("#0a8a34", "#00702a", "#005c22", "#004f1e")
+BAUBLE_BLUES = ("#2050ff", "#1438d8")
+SILVER, STAR = "#eef2ff", "#fff1dc"
 
 
-def _xmas(period: float, hold: float = 0.7):
-    """Pure red and pure green trading places every `period` seconds. Each holds most of
-    the time, then shades into the other through warm gold, slowing down and glowing on
-    the gold (never a muddy blend, never a cut), with the odd gold twinkle like an old
-    string of bulbs. In unison the whole room turns together."""
-    red, green, gold = to_oklab(XMAS_RED), to_oklab(XMAS_GREEN), to_oklab(XMAS_GOLD)
+class _Family:
+    """One colour's shades, brightest first; each glows at its own brightness."""
+
+    def __init__(self, colours, low: float = 0.55):
+        self.labs = [to_oklab(hex_rgb(c)) for c in colours]
+        ls = [lab[0] for lab in self.labs]
+        span = (max(ls) - min(ls)) or 1.0
+        self.glow = [low + (1.0 - low) * (L - min(ls)) / span for L in ls] if len(ls) > 1 else [1.0]
+        self.neutral = all(_lch(lab)[1] < GREY_C for lab in self.labs)
+
+    def at(self, t: float, seed: int, period: float):
+        """(OKLab colour, brightness factor), wandering slowly between the shades."""
+        if len(self.labs) == 1:
+            return self.labs[0], self.glow[0]
+        p = _spread(fbm(t / period, seed)) * (len(self.labs) - 1)
+        k = min(int(p), len(self.labs) - 2)
+        f = ease(p - k)
+        return _lerp3(self.labs[k], self.labs[k + 1], f), self.glow[k] + (self.glow[k + 1] - self.glow[k]) * f
+
+
+REDS_F, GREENS_F, PINE_F = _Family(XMAS_REDS), _Family(XMAS_GREENS), _Family(PINES, low=0.6)
+BLUE_F, SILVER_F, STAR_F = _Family(BAUBLE_BLUES), _Family((SILVER,)), _Family((STAR,))
+
+
+def _strand(swap: float, stagger: float = 1.6, unison: bool = False, cross: float = 3.4,
+            shades: float = 9.0, twinkle: float = 0.07):
+    """A string of red and green bulbs. Neighbours alternate, each moving between shades of
+    its own colour. Every `swap` seconds a light fades down and comes back in the other
+    colour, a moment after its neighbour, so the change runs along the string. unison: the
+    whole room is one colour at a time, each light in its own shade of it."""
+    fams = (REDS_F, GREENS_F)
+    tw = Sparkle("#ffffff", twinkle, 1.8)
 
     def fn(t: float, i: int, n: int):
-        x = t / period
-        k = math.floor(x)
-        u = x - k
-        a, b = (red, green) if (i + k) % 2 == 0 else (green, red)
-        level = 0.86 + 0.14 * math.sin(TAU * (t / 4.0 + i * 0.37))
-        if u < hold:
-            lab = a
-        else:
-            f = _linger(ease((u - hold) / (1.0 - hold)), 0.8)
-            lab = _via(a, gold, b, f)
-            level *= 1.0 + 0.1 * math.sin(math.pi * f) ** 2
-        e = _XMAS_TWINKLE.env(t, 4242 + 131 * i)
-        if e > 0.0:
-            lab = _lerp3(lab, gold, 0.6 * e)
-            level += (1.0 - level) * 0.8 * e
+        tt = t - i * stagger
+        k = math.floor(tt / swap)
+        u = tt - k * swap
+        fam = (k + (0 if unison else i)) % 2
+        breath = 0.8 + 0.1 * math.sin(TAU * (t / 5.0 + i * 0.37))
+        e = tw.env(t, 4242 + 131 * i)
+        if e > 0.0:  # a bulb catching the light: brighter, same colour
+            breath += (1.0 - breath) * 0.6 * e
+        lab, glow = fams[fam].at(t, 800 + 37 * i + 5 * fam, shades)
+        level = breath * glow
+        if u > swap - cross:  # fade down on this colour, come back up on the other
+            f = (u - (swap - cross)) / cross
+            nxt, glow2 = fams[1 - fam].at(t, 800 + 37 * i + 5 * (1 - fam), shades)
+            lab, g = _cross(lab, nxt, f)
+            level = breath * (glow + (glow2 - glow) * ease(f)) * g
         return from_oklab(lab), clamp(level, 0.01, 1.0), False
     return fn
 
 
-def _scatter(base, colours, rate: float, dur: float, lo: float = 0.72, depth: float = 0.12,
-             breath: float = 5.0, seed: int = 0, peak: float = 0.92):
-    """A breathing base colour with other colours blooming at random, each light on its
-    own schedule: shade in, rest on the colour, shade back. A colour can be given as
-    (rgb, via) to shade through `via` (holly green to berry red through gold)."""
+def _blooms(base: _Family, others: list, rate: float, dur: float, seed: int, lo: float = 0.78,
+            cross: float = 2.8, shades: float = 10.0):
+    """A colour moving between its shades, with other colours blooming on one light at a
+    time: it fades down, glows in the new colour for a while, then fades back. White and
+    silver shade in directly instead (they only lighten the colour, never change it)."""
     ev = Sparkle("#ffffff", rate, dur)
-    blab = to_oklab(base)
-    cols = [(to_oklab(c[0]), to_oklab(c[1])) if len(c) == 2 else (to_oklab(c), None) for c in colours]
 
     def fn(t: float, i: int, n: int):
-        level = lo + depth * math.sin(TAU * (t / breath + i * 0.37))
+        breath = lo + 0.1 * math.sin(TAU * (t / 6.0 + i * 0.37))
+        lab, glow = base.at(t, seed + 37 * i, shades)
+        level = breath * glow
         x, k = ev.phase(t, seed + 131 * i)
-        if x < 0.0:
-            return base, level, False
-        lab, via = cols[int(_hash(k, seed + 11 + 131 * i) * len(cols)) % len(cols)]
-        f = ease(x / 0.4) if x < 0.4 else ease((1.0 - x) / 0.4) if x > 0.6 else 1.0
-        out = _via(blab, via, lab, f) if via else _blend(blab, lab, f)
-        return from_oklab(out), clamp(level + (peak - level) * f, 0.01, 1.0), False
+        if x >= 0.0:
+            fam = others[int(_hash(k, seed + 11 + 131 * i) * len(others)) % len(others)]
+            o, og = fam.at(t, seed + 7 + 37 * i, shades)
+            lo_o = breath * og
+            s, c = x * dur, min(cross, dur / 3.0)
+            w = ease(s / c) if s < c else ease((dur - s) / c) if s > dur - c else 1.0
+            if fam.neutral:
+                lab, level = _lerp3(lab, o, w), level + (lo_o - level) * w
+            elif s < c:
+                lab, g = _cross(lab, o, s / c)
+                level = (level + (lo_o - level) * w) * g
+            elif s > dur - c:
+                lab, g = _cross(o, lab, (s - (dur - c)) / c)
+                level = (lo_o + (level - lo_o) * (1.0 - w)) * g
+            else:
+                lab, level = o, lo_o
+        return from_oklab(lab), clamp(level, 0.01, 1.0), False
     return fn
-
-
-_RED_ORNAMENT = ((255, 20, 20), XMAS_GOLD)
-_ORNAMENTS = [_RED_ORNAMENT, (255, 180, 40), (40, 90, 255), (255, 250, 240), ((200, 40, 255), (40, 90, 255))]
-_holly = _scatter(HOLLY_GREEN, [(XMAS_RED, XMAS_GOLD)], 0.12, 6.0, seed=515)
-_poinsettia = _scatter(XMAS_RED, [XMAS_GOLD, (XMAS_GREEN, XMAS_GOLD), XMAS_GOLD], 0.12, 5.5, lo=0.75,
-                       breath=6.0, seed=733)
-_tree_lights = _scatter(PINE, _ORNAMENTS, 0.13, 6.0, lo=0.55, depth=0.1, breath=6.0, seed=900)
-_tree_tinsel = _scatter(PINE, [(255, 200, 90), (255, 248, 235)], 0.15, 5.5, lo=0.5, depth=0.08, breath=6.0, seed=940, peak=0.85)
-_tree_busy = _scatter(PINE, _ORNAMENTS, 0.17, 5.0, lo=0.55, depth=0.1, seed=960)
-_tree_star = _scatter(PINE, [(255, 200, 90), _RED_ORNAMENT], 0.1, 7.0, lo=0.42, depth=0.08, breath=8.0, seed=980)
-_tree_snow = _scatter(PINE, [(235, 245, 255)], 0.16, 5.0, lo=0.5, seed=990, peak=0.85)
 
 
 # ---------------------------------------------------------------- the moods
@@ -869,7 +1107,7 @@ MOOD_LIST: list[Mood] = [
          ("#ff0080", "#7928ca", "#00dfd8", "#ff4d4d"), "flow", 30, 0.35, (0.6, 0.9), "flicker", 3,
          flicker=0.15, rate=8),
     Mood("arcade", "Retro Arcade", "Neon", "Primary-colour cabinet glow stepping from colour to colour.",
-         ("#ff0000", "#ffea00", "#00ff3c", "#00b3ff", "#ff00e6"), "steps", 15, 0.5, (0.65, 0.9), "steady", rate=6),
+         ("#ff0000", "#ffea00", "#00ff3c", "#00b3ff", "#ff00e6"), "steps", 22, 0.5, (0.65, 0.9), "steady", rate=6),
     Mood("miami-nights", "Miami Nights", "Neon", "Teal and flamingo pink swapping sides through a violet dusk.",
          ("#00e5ff", "#ff2e88"), "swap", 20, 0.5, (0.5, 0.85), "drift", 10, via="#9a5cff"),
     Mood("outrun", "Outrun", "Neon", "Magenta, sunset orange and violet racing towards the horizon.",
@@ -911,27 +1149,31 @@ MOOD_LIST: list[Mood] = [
          ("#ff5ecd", "#b14aed", "#5e60ce"), "wander", 20, 0.3, (0.1, 0.65), "breathe", 7, rate=6),
     # ------------------------------------------------------------ Seasonal
     Mood("spooky", "Spooky", "Seasonal", "Jack-o'-lantern orange and witchy purple, flickering.",
-         ("#ff6a00", "#7400b8", "#ff8800", "#5a189a"), "wander", 8, 0.3, (0.2, 0.75), "flicker", 3,
+         ("#ff8800", "#ff6a00", "#7400b8", "#5a189a"), "wander", 8, 0.3, (0.2, 0.75), "flicker", 3,
          flicker=0.25, rate=8, style="fire"),
     Mood("holiday-lights", "Christmas Lights", "Seasonal",
-         "Pure red and pure green that shade into each other through warm gold: an old string of bulbs, the whole "
-         "room turning together, holly, poinsettia, a gold-lit chase and finale.",
-         rate=8, style="festive", accent="#ffb246", score=(
-             Mv("Old String", 60, 0.55, fn=_xmas(10.0, 0.62)),
-             Mv("Whole Room", 55, 0.6, voice="unison", fn=_xmas(11.0, 0.62)),
-             Mv("Holly", 50, 0.55, fn=_holly),
-             Mv("Poinsettia", 50, 0.55, fn=_poinsettia),
-             Mv("Chase", 45, 0.65, voice="canon", canon=2.5, fn=_xmas(8.0, 0.55), accent="comet", accent_color="#ffb246"),
-             Mv("Grand Finale", 55, (0.6, 0.85), fn=_xmas(9.0, 0.6), accent="swell", accent_color="#ffb246"),
+         "Rich reds and rich greens, never a colour in between. Each bulb moves between shades of its own colour, "
+         "then fades and comes back in the other: an old string, the whole room together, holly, poinsettia, a "
+         "chase and a finale.",
+         XMAS_REDS + XMAS_GREENS, rate=8, style="festive", score=(
+             Mv("Old String", 60, 0.6, fn=_strand(12.0)),
+             Mv("Whole Room", 55, 0.62, fn=_strand(14.0, stagger=0.8, unison=True)),
+             Mv("Holly", 50, 0.55, fn=_blooms(GREENS_F, [REDS_F], 0.045, 11.0, seed=515)),
+             Mv("Poinsettia", 50, 0.58, fn=_blooms(REDS_F, [GREENS_F], 0.045, 11.0, seed=733)),
+             Mv("Chase", 45, 0.68, fn=_strand(8.0, stagger=2.4), accent="comet"),
+             Mv("Grand Finale", 55, (0.62, 0.9), fn=_strand(10.0, stagger=1.2, twinkle=0.12), accent="swell"),
          )),
     Mood("christmas-tree", "Christmas Tree", "Seasonal",
-         "Breathing pine green with red, gold, blue and white ornaments, tinsel, a gold star and snow on the branches.",
-         rate=8, style="prism", accent="#ffc850", score=(
-             Mv("Lights On", 70, 0.5, fn=_tree_lights),
-             Mv("Tinsel", 50, 0.6, fn=_tree_tinsel),
-             Mv("Ornaments", 55, 0.6, voice="canon", fn=_tree_busy),
-             Mv("Star on Top", 45, (0.5, 0.85), fn=_tree_star, accent="swell", accent_color="#ffc850", phrase=15),
-             Mv("Snow on the Branches", 50, 0.45, fn=_tree_snow),
+         "Deep pine green with red, blue and silver ornaments glowing on the branches, tinsel, a star on top and "
+         "snow.",
+         PINES + XMAS_REDS[1:3] + BAUBLE_BLUES, colours=(SILVER, STAR), rate=8, style="prism", score=(
+             Mv("Lights On", 70, 0.55, fn=_blooms(PINE_F, [REDS_F, BLUE_F, SILVER_F], 0.06, 9.0, seed=900, lo=0.7)),
+             Mv("Tinsel", 50, 0.6, fn=_blooms(PINE_F, [SILVER_F], 0.1, 5.0, seed=940, lo=0.66)),
+             Mv("Ornaments", 55, 0.62, voice="canon",
+                fn=_blooms(PINE_F, [REDS_F, BLUE_F, SILVER_F], 0.08, 8.0, seed=960, lo=0.7)),
+             Mv("Star on Top", 45, (0.5, 0.85), fn=_blooms(PINE_F, [STAR_F, REDS_F], 0.05, 10.0, seed=980, lo=0.6),
+                accent="swell", phrase=15),
+             Mv("Snow on the Branches", 50, 0.5, fn=_blooms(PINE_F, [SILVER_F], 0.1, 6.0, seed=990, lo=0.66)),
          )),
     Mood("candy-cane", "Candy Cane", "Seasonal", "Peppermint red and white, trading places through soft pink.",
          ("#ff1010", "#fff1ea"), "steps", 6, 0.5, (0.75, 0.95), "drift", 6, style="prism"),
