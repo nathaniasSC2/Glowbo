@@ -192,6 +192,29 @@ async def lg_extra(light, fake: F.FakeLgMonitor) -> list[str]:  # noqa: ANN001
     ups = [e[2][0] for e in fake.log if e[0] == "frame"][-6:]
     if not (fake.power and fake.mode == 8 and fake.level == 12 and ups == sorted(ups) and ups[0] < ups[-1]):
         bad.append(f"back on should fade up in live mode at level 12, got {ups}")
+    # one colour per LED: red at the top, green a quarter-turn on, blue opposite, the rest dark
+    marks = {0: (255, 0, 0), 12: (0, 255, 0), 24: (0, 0, 255)}
+    light.set_pixels([marks.get(k, (0, 0, 0)) for k in range(48)], transition=0)
+    await asyncio.sleep(0.2)
+    lit = {k: led for k, led in enumerate(fake.leds) if led != (1, 1, 1)}
+    if lit != {0: (255, 1, 1), 12: (1, 255, 1), 24: (1, 1, 255)}:
+        bad.append(f"set_pixels should light LEDs 0, 12 and 24 only, got {lit}")
+    light.set_pixels([(0, 0, 250)] * 24 + [(0, 0, 0)] * 24, transition=3)  # each LED fades on its own
+    await asyncio.sleep(0.15)
+    mid = fake.leds
+    if not (1 < mid[0][0] < 255 and 1 < mid[5][2] < 250 and mid[30] == (1, 1, 1)):
+        bad.append(f"a per-LED fade should be part-way after half its time, got LED 0 {mid[0]}, LED 5 {mid[5]}")
+    await asyncio.sleep(0.3)
+    light.set(rgb=(255, 255, 255), bri=254, transition=0)
+    await asyncio.sleep(0.2)
+    if set(fake.leds) != {(255, 255, 255)}:
+        bad.append(f"a plain colour after set_pixels should cover the whole ring, got {sorted(set(fake.leds))[:3]}")
+    # where LED 0 sits on the wire is the config's to say
+    turned = type(light)(light._mgr, {**light.cfg, "top_led": 10, "clockwise": False})
+    turned.set_pixels([marks.get(k, (0, 0, 0)) for k in range(48)])
+    wire = {k: rgb for k, rgb in enumerate(turned._pending["pixels"]) if max(rgb)}
+    if wire != {10: (255.0, 0.0, 0.0), 46: (0.0, 255.0, 0.0), 34: (0.0, 0.0, 255.0)}:
+        bad.append(f"top_led 10, anticlockwise should put the marks on wire LEDs 10, 46, 34, got {wire}")
     return bad
 
 

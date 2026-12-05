@@ -26,6 +26,8 @@ jobs:
         run: python tools/check_music_moods.py
       - name: Backends vs fake lights
         run: python tools/test_backends.py
+      - name: Screen sync's edges zone (one colour per LED)
+        run: python tools/test_screen_edges.py
       - name: Hue Bluetooth recovers from drops (fake BLE stack)
         run: python tools/test_hue_reconnect.py
       - name: The config is never lost at startup

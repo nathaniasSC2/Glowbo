@@ -403,8 +403,9 @@ function applyScene(sc) {
 
 const syncTab = { cur: 'screen' };
 
-function assignRows(host, key, options, current, onPick) {
-  const sig = state.lights.map(l => l.address + l.name).join('|') + options.join();
+function assignRows(host, key, options, current, onPick, extra) {
+  // extra(light): options only that light has, listed first
+  const sig = state.lights.map(l => l.address + l.name + (extra ? extra(l).join() : '')).join('|') + options.join();
   if (host._sig !== sig) {
     host._sig = sig;
     host.innerHTML = '';
@@ -413,9 +414,10 @@ function assignRows(host, key, options, current, onPick) {
       row.className = 'assign-row'; row.dataset.id = l.address;
       row.innerHTML = '<span class="who"></span><div class="seg"></div>';
       $('.who', row).textContent = l.name;
-      options.forEach(o => {
+      [...(extra ? extra(l) : []), ...options].forEach(o => {
         const b = document.createElement('button');
         b.textContent = cap(o); b.dataset.v = o;
+        if (o === 'edges') b.title = 'Each LED follows the edge of the screen nearest to it';
         b.onclick = () => onPick(l.address, o);
         $('.seg', row).append(b);
       });
@@ -449,7 +451,8 @@ function renderSync() {
   setVal($('#scSat'), o.saturation);
   setVal($('#scSmooth'), o.smoothing);
   const zoneOpts = ['full', 'left', 'right', 'top', 'bottom', 'center', ...(state.lights.length > 2 ? ['left-third', 'mid-third', 'right-third', 'top-left', 'top-right', 'bottom-left', 'bottom-right'] : [])];
-  assignRows($('#zones'), 'zone', zoneOpts, s.zones, (id, z) => send({ type: 'screen', zones: { [id]: z } }));
+  assignRows($('#zones'), 'zone', zoneOpts, s.zones, (id, z) => send({ type: 'screen', zones: { [id]: z } }),
+    l => (l.caps && l.caps.pixels ? ['edges'] : []));
   $('#scStats').textContent = s.running
     ? `${s.fps.toFixed(0)} frames/s · ${s.capture_ms != null ? s.capture_ms.toFixed(1) : '–'} ms per frame · ${s.method === 'gpu' ? 'GPU capture (no FPS cost)' : 'GDI capture (fallback, uses more CPU)'}`
     : s.error ? `Stopped: ${s.error}` : '';

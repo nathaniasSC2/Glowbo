@@ -4,6 +4,10 @@ A capture thread pulls tiny GPU-downscaled frames (see capture.py), picks a vivi
 colour + brightness per zone, and hands them to the event loop, which smooths them
 and pushes them through HueLight.set(). The light's latest-wins writer drops any
 frame the radio can't keep up with, so nothing ever lags behind.
+
+A light with LEDs of its own (a ring behind the monitor) can take the "edges" zone
+instead: every LED follows the part of the screen's edge that lies in its direction,
+like the picture spilling onto the wall.
 """
 
 from __future__ import annotations
@@ -41,6 +45,9 @@ ZONES = {
     "mid-third": (1 / 3, 0, 2 / 3, 1),
     "right-third": (2 / 3, 0, 1, 1),
 }
+EDGES = "edges"  # not a rectangle: one colour per LED, for lights with `pixels`
+EDGE_FROM = 0.5  # how far out from the centre the edge band starts (0 = centre, 1 = the border)
+EDGE_SPREAD = 2.5  # how many LEDs' worth of angle each LED looks at, so neighbours blend
 AUTO_LAYOUT = {
     1: ["full"],
     2: ["left", "right"],
@@ -92,6 +99,60 @@ def zone_color(block: np.ndarray) -> tuple[tuple[float, float, float], float]:
     return (float(rgb[0]), float(rgb[1]), float(rgb[2])), bright
 
 
+_edge_weights: dict[tuple[int, int, int], np.ndarray] = {}
+
+
+def edge_weights(h: int, w: int, n: int) -> np.ndarray:
+    """An (n, h*w) matrix: how much each pixel counts for each of n LEDs round the screen.
+
+    LED 0 looks straight up from the centre of the screen and the rest follow clockwise.
+    A pixel counts for the LEDs whose direction it lies in, more the nearer it is to the
+    border; the middle of the screen counts for none."""
+    key = (h, w, n)
+    if key not in _edge_weights:
+        v, u = np.mgrid[0:h, 0:w].astype(np.float32)
+        u, v = (u + 0.5) / w - 0.5, (v + 0.5) / h - 0.5  # -0.5..0.5, right and down
+        angle = np.arctan2(u * (w / h), -v)  # 0 = up, clockwise; x stretched to the screen's shape
+        out = np.clip((2 * np.maximum(np.abs(u), np.abs(v)) - EDGE_FROM) / (1 - EDGE_FROM), 0, 1) ** 2
+        led = np.arange(n, dtype=np.float32)[:, None, None] * (2 * np.pi / n)
+        apart = np.abs((angle[None] - led + np.pi) % (2 * np.pi) - np.pi)
+        m = np.clip(1 - apart / (EDGE_SPREAD * 2 * np.pi / n), 0, 1) * out[None]
+        m = m.reshape(n, h * w)
+        _edge_weights.clear()  # one capture size at a time
+        _edge_weights[key] = m / np.maximum(m.sum(axis=1, keepdims=True), 1e-6)
+    return _edge_weights[key]
+
+
+def edge_colors(img: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """(rgb (n, 3), brightness (n,) 0..1) for n LEDs round the screen: zone_color's recipe
+    (colourful pixels dominate), once per LED over its own stretch of the edge."""
+    step = max(1, -(-img.shape[1] // 64))  # ~64 columns is plenty for 48 LEDs
+    if step > 1:
+        h, w = img.shape[0] // step * step, img.shape[1] // step * step
+        img = img[:h, :w].reshape(h // step, step, w // step, step, 3).mean(axis=(1, 3))
+    h, w = img.shape[:2]
+    px = img.reshape(-1, 3).astype(np.float32)
+    weights = edge_weights(h, w, n)
+    mx, mn = px.max(axis=1), px.min(axis=1)
+    sat = (mx - mn) / np.maximum(mx, 1.0)
+    val = mx / 255.0
+    vivid = weights * (sat * sat * val + 0.01 * val)[None]
+    total = vivid.sum(axis=1, keepdims=True)
+    rgb = np.where(total > 1e-6, (vivid @ px) / np.maximum(total, 1e-6), 0.0)
+    lum = (px @ LUMA) / 255.0
+    bright = 0.6 * (weights @ lum) + 0.4 * np.sqrt(weights @ (lum * lum))  # the mean, lifted by highlights
+    return rgb, bright
+
+
+def vivid_pixels(rgb: np.ndarray, saturation: float) -> np.ndarray:
+    """P.boost_saturation for a whole (n, 3) array: same hue, saturation scaled, full value."""
+    mx, mn = rgb.max(axis=1, keepdims=True), rgb.min(axis=1, keepdims=True)
+    spread = np.maximum(mx - mn, 1e-6)
+    sat = np.clip((mx - mn) / np.maximum(mx, 1e-6) * saturation, 0, 1)
+    out = 255.0 * (1 - sat * (mx - rgb) / spread)
+    return np.where(mx > 1.0, out, 255.0)  # black has no hue: white, and its level will be ~0
+
+
 class _Capture(threading.Thread):
     def __init__(self, sync: ScreenSync, loop: asyncio.AbstractEventLoop):
         super().__init__(daemon=True, name="screen-capture")
@@ -116,7 +177,11 @@ class _Capture(threading.Thread):
                 frame = cap.grab(timeout_ms=int(interval * 1000))
                 if frame is not None:
                     wanted = set(self.sync.zone_map().values()) or {"full"}
+                    rings = self.sync.ring_sizes() if EDGES in wanted else set()
+                    if EDGES in wanted:  # lights with one colour fall back to the whole screen
+                        wanted = (wanted - {EDGES}) | {"full"}
                     colors = {z: zone_color(zone_pixels(frame, z)) for z in wanted}
+                    colors.update({(EDGES, n): edge_colors(frame, n) for n in rings})
                     ms = (time.perf_counter() - t0) * 1000
                     self.loop.call_soon_threadsafe(self.sync._on_frame, colors, ms)
                 fails = 0
@@ -153,8 +218,8 @@ class ScreenSync:
         self.capture_ms: float | None = None
         self.monitors: list[dict] = []
         self._thread: _Capture | None = None
-        self._smooth: dict[str, list[float]] = {}
-        self._sent: dict[str, list[float]] = {}
+        self._smooth: dict[str, list[float] | np.ndarray] = {}  # per light: [x, y, bri], or its LEDs' colours
+        self._sent: dict[str, list[float] | np.ndarray] = {}
         self._frames: deque[float] = deque(maxlen=120)
 
     # ------------------------------------------------------------ config
@@ -174,16 +239,27 @@ class ScreenSync:
                 cast = type(DEFAULT_OPTS[k])
                 self.opts[k] = cast(min(hi, max(lo, cast(v))))
         for addr, z in (zones or {}).items():
-            if z in ZONES:
+            if z in ZONES or z == EDGES:
                 self.zones[addr] = z
+                self._smooth.pop(addr, None)  # one colour and per-LED keep different histories
+                self._sent.pop(addr, None)
         if save and (opts or zones):
             self.mgr.save()
         self.mgr.changed()
 
     def zone_map(self) -> dict[str, str]:
-        addrs = list(self.mgr.lights)
-        layout = AUTO_LAYOUT.get(len(addrs), AUTO_LAYOUT[4])
-        return {a: self.zones.get(a, layout[i % len(layout)]) for i, a in enumerate(addrs)}
+        """Each light's zone. Unassigned: a light with its own LEDs follows the edges, and
+        the others share the screen between them."""
+        lights = self.mgr.lights
+        plain = [a for a, l in lights.items() if not l.pixels]
+        layout = AUTO_LAYOUT.get(len(plain), AUTO_LAYOUT[4])
+        auto = {a: layout[i % len(layout)] for i, a in enumerate(plain)}
+        return {a: self.zones.get(a, auto.get(a, EDGES)) for a in lights}
+
+    def ring_sizes(self) -> set[int]:
+        """The LED counts of the lights on the edges zone."""
+        lights = self.mgr.lights
+        return {lights[a].pixels for a, z in self.zone_map().items() if z == EDGES and lights[a].pixels}
 
     def refresh_monitors(self) -> None:
         try:
@@ -216,7 +292,7 @@ class ScreenSync:
             "running": self.running,
             "opts": {**self.opts, "monitor": self.current_monitor()["id"] if self.monitors else ""},
             "zones": self.zone_map(),
-            "zone_names": list(ZONES),
+            "zone_names": [*ZONES, EDGES],
             "monitors": [{k: m[k] for k in ("id", "name", "width", "height")} for m in self.monitors],
             "fps": sum(1 for t in self._frames if now - t < 2.0) / 2.0,
             "capture_ms": self.capture_ms,
@@ -265,21 +341,45 @@ class ScreenSync:
         alpha = 1.0 - o["smoothing"]
         for addr, zone in self.zone_map().items():
             light = self.mgr.lights.get(addr)
-            if light is None or zone not in colors:
+            if light is None:
+                continue
+            if zone == EDGES:
+                if (EDGES, light.pixels) in colors:
+                    self._edges(light, *colors[EDGES, light.pixels])
+                    continue
+                zone = "full"  # one colour only
+            if zone not in colors:
                 continue
             rgb, bright = colors[zone]
             xy = P.rgb_to_xy(*P.boost_saturation(rgb, o["saturation"])) if max(rgb) > 1.0 else P.D65
             level = min(1.0, (bright * 1.8 * o["intensity"]) ** 0.75)
             bri = o["min_bri"] + (254 - o["min_bri"]) * level
             s = self._smooth.get(addr)
-            if s is None:
+            if not isinstance(s, list):
                 s = [xy[0], xy[1], bri]
             else:
                 s = [s[0] + (xy[0] - s[0]) * alpha, s[1] + (xy[1] - s[1]) * alpha, s[2] + (bri - s[2]) * alpha]
             self._smooth[addr] = s
             last = self._sent.get(addr)
-            if last and abs(last[0] - s[0]) < 0.0015 and abs(last[1] - s[1]) < 0.0015 and abs(last[2] - s[2]) < 1.0:
+            if (isinstance(last, list) and abs(last[0] - s[0]) < 0.0015 and abs(last[1] - s[1]) < 0.0015
+                    and abs(last[2] - s[2]) < 1.0):
                 continue  # nothing visibly changed: don't spend radio time
             self._sent[addr] = list(s)
             light.set(xy=(s[0], s[1]), bri=s[2], transition=1)
         self.mgr.changed()
+
+    def _edges(self, light, rgb: np.ndarray, bright: np.ndarray) -> None:  # noqa: ANN001
+        """The same recipe as one colour (vivid hue, level from brightness, smoothing), per LED."""
+        o = self.opts
+        level = np.minimum(1.0, (bright * 1.8 * o["intensity"]) ** 0.75)
+        bri = (o["min_bri"] + (254 - o["min_bri"]) * level) / 254
+        px = vivid_pixels(rgb, o["saturation"]) * bri[:, None]
+        s = self._smooth.get(light.address)
+        if isinstance(s, np.ndarray) and s.shape == px.shape:
+            px = s + (px - s) * (1.0 - o["smoothing"])
+        self._smooth[light.address] = px
+        last = self._sent.get(light.address)
+        if isinstance(last, np.ndarray) and last.shape == px.shape and float(np.abs(last - px).max()) < 1.0:
+            return  # nothing visibly changed
+        self._sent[light.address] = px
+        light.set_pixels(px.tolist(), transition=1)

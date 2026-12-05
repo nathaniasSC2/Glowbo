@@ -57,6 +57,7 @@ class DeviceError(Exception):
 class BaseLight:
     kind = "base"
     label = "Light"  # shown on the card
+    pixels = 0  # LEDs it can colour one by one (see set_pixels); 0 = one colour for the whole light
     NO_EFFECT: Any = "none"
 
     def __init__(self, mgr: Manager, address: str, name: str | None, model: str | None = None):
@@ -86,7 +87,7 @@ class BaseLight:
 
     def caps(self) -> dict:
         return {"color": True, "ct": True, "ct_k": [2000, 6500], "effects": [], "label": self.label,
-                "release": False, "rename": False}
+                "release": False, "rename": False, "pixels": self.pixels}
 
     def effect_name(self) -> str:
         return str(self.effect) if self.effect not in (None, self.NO_EFFECT) else "none"
@@ -176,6 +177,12 @@ class BaseLight:
 
     def _on_queued(self) -> None:
         """Backend hook: e.g. reconnect a released Bluetooth bulb."""
+
+    def set_pixels(self, colours: list, transition: int = 1) -> None:
+        """For lights with `pixels` > 0: one colour per LED, as display RGB (0-255) already at
+        its brightness. A ring starts at the top and runs clockwise, seen from the front.
+        Any later set() of a colour takes the whole light back to one colour."""
+        raise NotImplementedError
 
     def capture(self) -> dict:
         return {"on": self.on, "bri": self.bri, "xy": list(self.xy) if self.xy else None, "ct": self.ct,

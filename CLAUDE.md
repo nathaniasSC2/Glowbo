@@ -21,6 +21,12 @@ bulbs without asking the person in the room first.
 - Each backend declares `max_rate`; the latest-wins queue drops frames above it.
 - `tools/test_backends.py` runs every backend against `tools/fake_lights.py`. Keep it
   green and extend it with each new backend.
+- A light with LEDs of its own sets `pixels` and takes `set_pixels()`: one colour per LED,
+  LED 0 at the top, clockwise seen from the front. Screen sync's `edges` zone feeds it
+  (`edge_weights` and `edge_colors` in `sync/screen.py`): each LED gets the stretch of the
+  screen's edge in its direction, and the middle of the screen counts for nothing.
+  `tools/test_screen_edges.py` paints fake screens to check it. Moods, music and cues
+  still give such a light one colour.
 - Moods (`moods.py`) are a theme plus a score of movements (`Mv`), arranged by style or
   hand-written. Two rules, both enforced by `tools/check_moods.py` (run it after touching
   a mood or the arrangement code):

@@ -14,8 +14,12 @@ and answers each one with 'R' <command> 02 06 <six bytes> <xor>.
     C1  00 + 48xRGB  one live frame, split over three reports
     CE               read back: byte 1 is power (1 on, 2 off), byte 5 the brightness level
 
-Glowbo drives the ring in live mode with one colour on all 48 LEDs:
+Glowbo drives the ring in live mode. set() puts one colour on all 48 LEDs, and
+set_pixels() colours each LED (screen sync's "edges" zone uses it):
 
+- LED 0 for set_pixels is the top of the ring, running clockwise as seen from the front.
+  TOP_LED and CLOCKWISE say where that is on the wire (a config's `top_led` and
+  `clockwise` override them).
 - The ring has no fades of its own, so transitions are played here, frame by frame.
 - The LEDs are plain 8-bit PWM. Colours are converted from display sRGB to linear light,
   or mid tones come out pale and oranges turn yellow.
@@ -57,8 +61,11 @@ REASSERT_AFTER = 20.0  # after this long without a colour command, switch to liv
 CMD_FRAME, CMD_MODE, CMD_STATE, CMD_POWER = 0xC1, 0xCA, 0xCE, 0xCF
 MODE_LIVE = 8
 EFFECTS = {"Peaceful": 5, "Dynamic": 6}  # the monitor's own animated modes
+TOP_LED = 0  # the wire LED at the top of the ring...
+CLOCKWISE = True  # ...and whether the wire runs clockwise from there, seen from the front
 
 Colour = tuple[float, float, float]
+Ring = list[Colour]  # 48 colours in wire order
 BLACK: Colour = (0.0, 0.0, 0.0)
 
 # Each LED (and each colour part of it) rounds up at a different fraction, spread around the ring.
@@ -79,10 +86,10 @@ def linear(c: float) -> float:
     return (((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92) * 255.0
 
 
-def frame(rgb: Colour) -> list[bytes]:
-    """One colour (linear, 0-255) on the whole ring, as the three reports that carry it."""
+def frame(ring: Ring) -> list[bytes]:
+    """48 colours (linear, 0-255, wire order) as the three reports that carry them."""
     data = bytearray(1)
-    for thresholds in _DITHER:
+    for rgb, thresholds in zip(ring, _DITHER):
         for c, t in zip(rgb, thresholds):
             whole = int(c)
             data.append(min(255, max(1, whole + (c - whole > t))))
@@ -146,6 +153,7 @@ class LgMonitorLight(NetLight):
     label = "LG UltraGear"
     by_address = False
     max_rate = float(FPS)
+    pixels = LEDS
 
     def __init__(self, mgr, cfg: dict):
         super().__init__(mgr, cfg)
@@ -155,9 +163,11 @@ class LgMonitorLight(NetLight):
         self._was_live = False  # ...before the link dropped or the lighting was turned off at the monitor
         self._level: int | None = None  # the ring's brightness level now
         self._user_level: int | None = None  # ...and the one to give back
-        self._shown: Colour | None = None  # the colour on the ring (display sRGB at brightness)
+        self._shown: Ring | None = None  # the colours on the ring (display sRGB at brightness)
         self._sent: bytes | None = None
-        self._fade: tuple[Colour, Colour, float, float, bool] | None = None  # from, to, start, seconds, then off
+        self._fade: tuple[Ring, Ring, float, float, bool] | None = None  # from, to, start, seconds, then off
+        self._top = int(cfg.get("top_led", TOP_LED)) % LEDS
+        self._step_dir = 1 if cfg.get("clockwise", CLOCKWISE) else -1
         self._next_frame = 0.0
         self._last_frame = 0.0
         self._last_colour_cmd = 0.0
@@ -250,17 +260,43 @@ class LgMonitorLight(NetLight):
     def _has_colour(self) -> bool:
         return self.rgb is not None or bool(self.ct)
 
-    def _colour(self) -> Colour:
-        """Glowbo's colour at its brightness, as display sRGB (0-255)."""
+    def _colour(self) -> Ring:
+        """Glowbo's colour at its brightness on every LED, as display sRGB (0-255)."""
         rgb = P.kelvin_to_rgb(P.mireds_to_kelvin(self.ct)) if self.ct else (self.rgb or (255.0, 255.0, 255.0))
         s = P.clamp_bri(self.bri or 254) / 254
-        return tuple(max(0.0, min(255.0, c * s)) for c in rgb)  # type: ignore[return-value]
+        return [tuple(max(0.0, min(255.0, c * s)) for c in rgb)] * LEDS  # type: ignore[list-item]
+
+    def _adjust(self, f: dict) -> None:
+        super()._adjust(f)
+        if any(k in f for k in ("xy", "ct", "effect")) or f.get("on") is False:
+            self._pending.pop("pixels", None)  # one colour again
+
+    def set_pixels(self, colours: list, transition: int = 1) -> None:
+        if len(colours) != LEDS:
+            raise ValueError(f"the ring has {LEDS} LEDs, got {len(colours)} colours")
+        view = [tuple(max(0.0, min(255.0, float(c))) for c in rgb[:3]) for rgb in colours]
+        ring: Ring = [BLACK] * LEDS
+        for k, rgb in enumerate(view):  # top-first, clockwise -> wire order
+            ring[(self._top + self._step_dir * k) % LEDS] = rgb  # type: ignore[assignment]
+        mean = [sum(rgb[i] for rgb in view) / LEDS for i in range(3)]
+        peak = max(mean)
+        if peak > 0.5:  # the card and the tray show the ring's average
+            self.rgb = tuple(c / peak * 255 for c in mean)  # type: ignore[assignment]
+            self.xy, self.ct = P.rgb_to_xy(*self.rgb), None
+        self.bri, self.on, self.effect = P.clamp_bri(peak / 255 * 254), True, self.NO_EFFECT
+        for k in ("xy", "rgb", "ct", "bri", "effect", "on"):
+            self._pending.pop(k, None)
+        if not self._pending:
+            self._pending_since = time.monotonic()
+        self._pending.update(pixels=ring, transition=transition)
+        self.last_active = time.monotonic()
+        self._wake.set()
 
     def _holding(self) -> bool:
         return bool(self._live and self._lit and self._shown is not None)
 
-    async def _show(self, colour: Colour, when: float = 0.0, force: bool = False) -> None:
-        packets = frame(tuple(linear(c) for c in colour))  # type: ignore[arg-type]
+    async def _show(self, ring: Ring, when: float = 0.0, force: bool = False) -> None:
+        packets = frame([(linear(r), linear(g), linear(b)) for r, g, b in ring])
         blob = b"".join(packets)
         if force or blob != self._sent:
             await self._io(_write_all, packets, when)
@@ -268,11 +304,11 @@ class LgMonitorLight(NetLight):
             self._sent, self._last_frame = blob, time.monotonic()
         else:  # no LED changes on this frame: nothing to send, just keep time
             await asyncio.sleep(max(0.0, when - time.monotonic()))
-        self._shown = colour
+        self._shown = ring
 
-    async def _go_live(self, first: Colour) -> None:
+    async def _go_live(self, first: Ring) -> None:
         """Switch the ring to live mode at full level, showing `first`."""
-        packets = frame(tuple(linear(c) for c in first))  # type: ignore[arg-type]
+        packets = frame([(linear(r), linear(g), linear(b)) for r, g, b in first])
         steps = list(packets)  # the ring takes frames in any mode: have the colour there before the switch
         if self._level != LEVELS:
             steps.append(packet(CMD_POWER, bytes((1, LEVELS))))
@@ -300,7 +336,7 @@ class LgMonitorLight(NetLight):
         if not on:
             self._shown = self._sent = None
 
-    def _fade_to(self, to: Colour, seconds: float, then_off: bool = False) -> None:
+    def _fade_to(self, to: Ring, seconds: float, then_off: bool = False) -> None:
         now = time.monotonic()
         self._fade = (self._shown or to, to, now, seconds, then_off)
         self._next_frame = now
@@ -310,7 +346,9 @@ class LgMonitorLight(NetLight):
         src, to, start, seconds, then_off = self._fade  # type: ignore[misc]
         when = max(self._next_frame, time.monotonic())
         k = 1.0 if seconds <= 0 else min(1.0, (when - start) / seconds)
-        await self._show(tuple(a + (b - a) * k for a, b in zip(src, to)), when)  # type: ignore[arg-type]
+        ring = to if k >= 1.0 else [(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k)
+                                    for a, b in zip(src, to)]
+        await self._show(ring, when)
         self._next_frame = when + 1.0 / FPS
         if k >= 1.0:
             self._fade = None
@@ -322,13 +360,15 @@ class LgMonitorLight(NetLight):
         what changed and the transition."""
         now = time.monotonic()
         glide = max(0.0, float(cmd.get("transition", DEFAULT_GLIDE))) / 10
+        pixels = cmd.get("pixels")
         effect = EFFECTS.get(self.effect) if isinstance(self.effect, str) else None
-        own = effect is not None or not self._has_colour()  # the monitor's own lighting, not our frames
+        # the monitor's own lighting, not our frames
+        own = pixels is None and (effect is not None or not self._has_colour())
         if self.on is False:
             if own or glide <= 0 or not self._holding():
                 await self._power(False)
             else:
-                self._fade_to(BLACK, glide, then_off=True)
+                self._fade_to([BLACK] * LEDS, glide, then_off=True)
             return
         if own:
             self._fade = None
@@ -346,13 +386,13 @@ class LgMonitorLight(NetLight):
                 await self._io(_write_all, steps)
             self._lit = True
             return
-        target = self._colour()
+        target = pixels if pixels is not None else self._colour()
         if self._holding():
             if now - self._last_colour_cmd > REASSERT_AFTER:
                 await self._go_live(self._shown)  # type: ignore[arg-type]
             self._fade_to(target, glide)
         else:  # taking over: from off, fade up; from the monitor's own colours, go straight there
-            first = BLACK if self._lit is False and glide > 0 else target
+            first = [BLACK] * LEDS if self._lit is False and glide > 0 else target
             await self._go_live(first)
             self._fade_to(target, glide)
         self._last_colour_cmd = now

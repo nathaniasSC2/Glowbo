@@ -16,6 +16,8 @@ lighting on the back of LG UltraGear monitors, all at once.
 
 - **Screen sync.** Your lights match what's on your screen, with each light following
   its own part of the screen. It costs almost nothing in games.
+  - The lighting ring on an LG UltraGear monitor goes further: each of its 48 LEDs
+    follows the edge of the screen nearest to it, so the picture spills onto the wall.
 - **Music sync.** Your lights move with whatever your PC is playing. No microphone is
   needed.
 - **Moods.** These are 55 slow light shows, such as Aurora, Campfire, Thunderstorm and

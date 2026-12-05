@@ -89,6 +89,9 @@ Got a light Glowbo doesn't speak yet? A backend is usually 100–200 lines. Subc
 - `caps()`: colour or not, white range, effect names.
 - `max_rate`: how many updates per second the device can take. The base queue does the
   rest, dropping stale frames instead of lagging.
+- `pixels` and `set_pixels()`: only for a light whose LEDs can each take a colour (a ring
+  or a strip). Screen sync's "edges" zone then gives every LED its own stretch of the
+  screen's edge. `lgmonitor.py` is the example.
 
 Register it in `NET_KINDS` in `glowbo/devices/__init__.py`, give it a fake in
 `tools/fake_lights.py`, and add a case to `tools/test_backends.py`:
