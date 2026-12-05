@@ -91,5 +91,16 @@ bulbs without asking the person in the room first.
   `tools/test_access.py` covers it.
 - **Never put a URL with a token in an error.** `describe()` keeps only the host, since
   errors reach the UI and the log (Nanoleaf puts its token in the URL path).
+- **The LG monitor ring is raw LEDs over USB** (`devices/lgmonitor.py` on `devices/winhid.py`):
+  - A colour part of 0 in a live frame can hang the lighting controller. Nothing below 1
+    is sent, and "off" is the power command.
+  - It has no fades. The backend plays them at 50 fps and waits for each frame's time on
+    the worker thread (`time.sleep` is exact; the Windows event loop only ticks every 15 ms).
+  - The LEDs are linear 8-bit PWM. Colours go through sRGB → linear, and the 48 LEDs
+    round up one at a time so dim fades don't step.
+  - Its mode can't be read back, only power and the brightness level. The level also
+    scales live frames, so it goes to 12 while Glowbo drives the ring and back afterwards.
+  - USB reads and writes are overlapped with timeouts. A blocking write to a sleeping
+    monitor would hang a worker thread, and Quit with it.
 - **Schedules only fire while the engine runs.** Bulb-side timers (an unexplored GATT
   service) would make them work with the PC off.

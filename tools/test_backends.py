@@ -6,6 +6,9 @@ Each backend goes through the same script: manual add (and pairing), connect, a 
 a white temperature, an effect if it has any, off, on, then a 50-frame burst like screen
 sync. It checks the exact payloads the fake got and that the latest-wins queue respects
 the backend's rate cap. Exit code 1 if anything fails.
+
+The LG monitor is a USB light: its fake replaces the USB layer, and it gets a few extra
+steps for what only it does (playing its own fades, dimming smoothly, fading out to off).
 """
 
 from __future__ import annotations
@@ -44,9 +47,20 @@ CASES = [
     ("hass", f"127.0.0.1:{F.HASS_PORT}", {"token": F.HASS_TOKEN}),
     ("lifx", "127.0.0.1", {}),
     ("govee", "127.0.0.1", {}),
+    ("lg-monitor", None, {}),  # USB: found, not addressed
 ]
 LOG = {"wled": "wled", "nanoleaf": "nanoleaf", "elgato": "elgato", "hue-bridge": "bridge", "hass": "hass",
-       "lifx": "lifx", "govee": "govee"}
+       "lifx": "lifx", "govee": "govee", "lg-monitor": "lgmonitor"}
+
+
+def led_duty(c: float) -> float:
+    """What a plain PWM LED needs to look like display value c (sRGB, 0-255)."""
+    c /= 255
+    return (((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92) * 255
+
+
+def near(got, want, tol: float = 1.0) -> bool:  # noqa: ANN001
+    return all(abs(g - w) <= tol for g, w in zip(got, want))
 
 
 def check(kind: str, log: list, fakes: F.Fakes) -> list[str]:
@@ -93,13 +107,26 @@ def check(kind: str, log: list, fakes: F.Fakes) -> list[str]:
              "colorwc 255/0/128")
         want(any(m["cmd"] == "colorwc" and m["data"]["colorTemInKelvin"] == 3333 for m in log), "white 3333 K")
         want(any(m["cmd"] == "turn" and m["data"]["value"] == 0 for m in log), "turn off")
-    del text
+    elif kind == "lg-monitor":
+        frames = [e for e in log if e[0] == "frame"]
+        steps = [e[:2] for e in log if e[0] != "frame"]
+        pink = (max(1.0, led_duty(255 * 200 / 254)), 1.0, led_duty(128 * 200 / 254))
+        want(not fakes.lg.bad, "clean packets: " + "; ".join(fakes.lg.bad[:3]))
+        want(steps[:2] == [("level", 12), ("mode", 8)], "takes over: ring level to 12, then live mode")
+        want(any(f[1] and near(f[2], pink) for f in frames), "colour x brightness, as linear LED duty")
+        i = next((n for n, f in enumerate(frames) if f[1] and near(f[2], pink)), 0)
+        glide = [f[2] for f in frames[i:i + 8]]
+        want(len(glide) == 8 and all(a[0] > b[0] and a[1] <= b[1] for a, b in zip(glide[1:], glide[2:])),
+             "plays the fade to warm white itself, step by step")
+        want(("mode", 5) in steps and ("level", 5) in steps, "effect 'Peaceful' -> mode 5 at ring level 5")
+        want(("power", False) in steps, "power off")
+        want(any(f[1] and set(f[3]) == {(1, 255, 1)} for f in frames), "back on in live mode: pure green")
     return bad
 
 
 async def run(kind: str, host: str, extra: dict, mgr: FakeMgr, fakes: F.Fakes) -> tuple[bool, str]:
     cls = NET_KINDS[kind]
-    cands = await cls.from_host(mgr, host, **extra)
+    cands = await (cls.discover(mgr, 1.0) if host is None else cls.from_host(mgr, host, **extra))
     cfg = (await cls.setup(mgr, cands[0], **extra))[0]
     light = cls(mgr, cfg)
     light.start()
@@ -135,6 +162,8 @@ async def run(kind: str, host: str, extra: dict, mgr: FakeMgr, fakes: F.Fakes) -
             problems.append(f"burst sent {sent} > cap {cap}")
         if sent == 0:
             problems.append("burst sent nothing")
+        if kind == "lg-monitor":
+            problems += await lg_extra(light, fakes.lg)
         caps = light.caps()
         note = (f"{light.name!r} {'colour' if caps['color'] else 'white'} "
                 f"{caps['ct_k'][0]}-{caps['ct_k'][1]}K, {len(effects)} effects, burst 50 -> {sent} sends")
@@ -143,9 +172,35 @@ async def run(kind: str, host: str, extra: dict, mgr: FakeMgr, fakes: F.Fakes) -
         await light.close()
 
 
+async def lg_extra(light, fake: F.FakeLgMonitor) -> list[str]:  # noqa: ANN001
+    """What only the monitor ring does: smooth dim levels, a fade out that ends in power off,
+    a fade back in. (Its level going back when Glowbo quits is checked after close.)"""
+    bad = []
+    light.set(rgb=(255, 255, 255), bri=20, transition=0)
+    await asyncio.sleep(0.2)
+    dim = led_duty(255 * 20 / 254)  # about 1.8: between two LED steps
+    parts = [c for led in fake.leds for c in led]
+    if set(parts) != {1, 2} or abs(sum(parts) / len(parts) - dim) > 0.05:
+        bad.append(f"dim white should mix LED steps 1 and 2 to average {dim:.2f}, got {sorted(set(parts))}")
+    light.set(on=False, transition=3)
+    await asyncio.sleep(0.6)
+    tail = [e[:2] if e[0] != "frame" else ("frame", set(e[3])) for e in fake.log[-3:]]
+    if tail != [("frame", {(1, 1, 1)}), ("level", 5), ("power", False)]:
+        bad.append(f"fade out should end: darkest frame, ring level back to 5, power off; got {tail}")
+    light.set(on=True, transition=2)
+    await asyncio.sleep(0.5)
+    ups = [e[2][0] for e in fake.log if e[0] == "frame"][-6:]
+    if not (fake.power and fake.mode == 8 and fake.level == 12 and ups == sorted(ups) and ups[0] < ups[-1]):
+        bad.append(f"back on should fade up in live mode at level 12, got {ups}")
+    return bad
+
+
 async def main() -> int:
     fakes = F.Fakes()
     await fakes.start()
+    import glowbo.devices.lgmonitor as lgmonitor
+
+    lgmonitor.winhid = fakes.lg  # the fake monitor is the USB layer
     failures = 0
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as http:
         mgr = FakeMgr(http)
@@ -154,6 +209,9 @@ async def main() -> int:
                 ok, note = await run(kind, host, extra, mgr, fakes)
             except Exception as e:  # noqa: BLE001
                 ok, note = False, f"{type(e).__name__}: {e}"
+            if kind == "lg-monitor" and ok and (fakes.lg.level != 5 or fakes.lg.bad):
+                ok = False  # quitting gives the ring its own brightness level back
+                note += f"  PROBLEMS: after quitting, ring level {fakes.lg.level} (want 5) {fakes.lg.bad}"
             failures += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {kind:11} {note}")
     # OpenRGB: no fake (binary SDK protocol); check it fails cleanly when OpenRGB isn't running.

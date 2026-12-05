@@ -19,7 +19,7 @@ from bleak.backends.device import BLEDevice
 from . import protocol as P
 from . import winstartup
 from .access import new_code
-from .devices import LABELS, NET_KINDS, NetLight
+from .devices import LABELS, MANUAL_KINDS, NET_KINDS, NetLight
 from .devices import create as create_device
 from .devices import discover as discover_network
 from .light import HueLight, describe
@@ -239,6 +239,7 @@ class Manager:
             "settings": {**{k: v for k, v in self.settings.items() if k not in PRIVATE_SETTINGS},
                          "startup": winstartup.enabled()},
             "kinds": LABELS,
+            "manual_kinds": MANUAL_KINDS,
         }
 
     async def _broadcaster(self) -> None:

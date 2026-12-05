@@ -250,6 +250,7 @@ class NetLight(BaseLight):
     probe_every = 30.0
     mdns_type: str | None = None  # zeroconf service type for discovery, e.g. "_wled._tcp.local."
     default_port = 80
+    by_address = True  # False for lights only found by discovery (USB): left out of "Add by address"
 
     def __init__(self, mgr: Manager, cfg: dict):
         super().__init__(mgr, cfg["id"], cfg.get("name"), cfg.get("model"))

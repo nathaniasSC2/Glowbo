@@ -114,7 +114,8 @@ ones `flashes`.
 ```
 glowbo/
   devices/        the light layer: base.py (shared state + latest-wins queue) and one module
-                  per network backend (wled, nanoleaf, lifx, govee, elgato, huebridge, hass, openrgb)
+                  per network backend (wled, nanoleaf, lifx, govee, elgato, huebridge, hass, openrgb),
+                  plus lgmonitor (LG monitor lighting over USB) on winhid (Windows HID with ctypes)
   light.py        Hue Bluetooth: connection, notifications, the TLV packet
   protocol.py     Hue GATT UUIDs, the TLV state packet, colour maths (sRGB <-> CIE xy, gamut C)
   manager.py      all lights, config, discovery and pairing, sync coordination
@@ -151,6 +152,11 @@ per second per bulb.
 
 **OpenRGB** (PC RGB) has a backend too, but it needs `openrgb-python`, which is GPLv3, so
 it isn't bundled with releases. Install it into the venv to use it from source.
+
+**LG UltraGear monitor lighting** is a USB light: 48 LEDs behind a vendor HID interface.
+The packet format is at the top of `glowbo/devices/lgmonitor.py`. The ring has no fades or
+dimming curve of its own, so the backend plays every transition itself at 50 frames a
+second. Its fake in `tools/fake_lights.py` replaces the USB layer.
 
 The module docstrings and [CLAUDE.md](CLAUDE.md) collect the hard-won Bluetooth, WinRT
 and WebView2 gotchas (handy for humans and AI assistants alike).

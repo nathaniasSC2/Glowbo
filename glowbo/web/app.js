@@ -982,7 +982,8 @@ function wireAdd() {
   };
   const fill = () => {
     if (sel.options.length || !state) return;
-    Object.entries(state.kinds || {}).filter(([k]) => k !== 'hue-ble').forEach(([k, label]) => {
+    const manual = state.manual_kinds;  // USB lights have no address to type
+    Object.entries(state.kinds || {}).filter(([k]) => k !== 'hue-ble' && (!manual || manual.includes(k))).forEach(([k, label]) => {
       const o = document.createElement('option');
       o.value = k; o.textContent = label;
       sel.append(o);

@@ -1,5 +1,6 @@
 """Light backends. Hue Bluetooth lives in glowbo/light.py; everything on the network is a
 NetLight subclass here that can find itself (mDNS or broadcast), pair, probe and send.
+The LG monitor's lighting is one too, reached over USB instead of the network.
 
 Adding a backend: subclass NetLight (see wled.py for the smallest example), add it to
 NET_KINDS below, and give tools/fake_lights.py a simulator for it.
@@ -17,6 +18,7 @@ from .elgato import ElgatoLight
 from .govee import GoveeLight
 from .hass import HassLight
 from .huebridge import HueBridgeLight
+from .lgmonitor import LgMonitorLight
 from .lifx import LifxLight
 from .nanoleaf import NanoleafLight
 from .openrgb import OpenRgbLight
@@ -25,15 +27,18 @@ from .wled import WledLight
 if TYPE_CHECKING:
     from ..manager import Manager
 
-__all__ = ["NET_KINDS", "LABELS", "BaseLight", "NetLight", "DeviceError", "describe", "create", "discover"]
+__all__ = ["NET_KINDS", "LABELS", "MANUAL_KINDS", "BaseLight", "NetLight", "DeviceError", "describe", "create",
+           "discover"]
 
 log = logging.getLogger("glowbo.devices")
 
 NET_KINDS: dict[str, type[NetLight]] = {
     c.kind: c
-    for c in (WledLight, NanoleafLight, LifxLight, GoveeLight, ElgatoLight, HueBridgeLight, HassLight, OpenRgbLight)
+    for c in (WledLight, NanoleafLight, LifxLight, GoveeLight, ElgatoLight, HueBridgeLight, HassLight, OpenRgbLight,
+              LgMonitorLight)
 }
 LABELS = {"hue-ble": "Hue Bluetooth", **{k: c.label for k, c in NET_KINDS.items()}}
+MANUAL_KINDS = [k for k, c in NET_KINDS.items() if c.by_address]  # the kinds "Add by address" offers
 
 
 def create(mgr: Manager, cfg: dict) -> NetLight:

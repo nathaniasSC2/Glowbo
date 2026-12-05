@@ -7,7 +7,8 @@ games and movies, move with your music, play slow ambient light shows, and flash
 stream alerts.
 
 It works with Philips Hue Bluetooth bulbs, with no Hue Bridge needed. It also works with
-WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge and Home Assistant lights, all at once.
+WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge and Home Assistant lights, and with the
+lighting on the back of LG UltraGear monitors, all at once.
 
 ![Glowbo](docs/screenshot.png)
 
@@ -33,6 +34,7 @@ WLED, Nanoleaf, LIFX, Govee, Elgato, Hue Bridge and Home Assistant lights, all a
 | Lights | Setup in Glowbo | Tested on real lights |
 |---|---|---|
 | Philips Hue Bluetooth bulbs | Make them discoverable in the Hue app (see below) | ✅ |
+| LG UltraGear monitor lighting (the Sphere Lighting ring on the back) | Plug in the monitor's USB cable | ✅ |
 | WLED | Nothing | Not yet |
 | Nanoleaf | Hold the power button | Not yet |
 | LIFX | Nothing | Not yet |
@@ -55,6 +57,8 @@ whether it works, good or bad. If your light isn't listed, open an issue.
    - **Hue Bluetooth bulbs:** first, in the Hue app on your phone, go to
      **Settings → Voice assistants → Amazon Alexa → Make discoverable**. Then close the
      Hue app and pair the bulbs in Glowbo.
+   - **LG UltraGear monitor lighting:** connect the monitor's USB cable to the PC (the
+     square upstream port on the monitor). LG's own software isn't needed.
 3. Optional: turn on **Settings → Start with Windows**, so your schedules keep running.
 
 You need Windows 10 or 11, and Bluetooth if you use Hue Bluetooth bulbs.

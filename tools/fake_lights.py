@@ -11,6 +11,9 @@ backend before the box arrives.
   Hue Bridge    http://127.0.0.1:18443  (link button always "pressed")
   Home Assist.  127.0.0.1:18123         token "fake-token"
   LIFX          127.0.0.1 (UDP 56700)   Govee            127.0.0.1 (UDP 4003, replies to 4002)
+
+The LG monitor fake has no address: it's a USB device, so tools/test_backends.py puts it
+in place of the USB layer (glowbo.devices.winhid).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
+from collections import deque
 
 from aiohttp import web
 
@@ -25,10 +29,107 @@ WLED_PORT, NANOLEAF_PORT, ELGATO_PORT, BRIDGE_PORT, HASS_PORT = 18080, 16021, 19
 HASS_TOKEN = "fake-token"
 
 
+class FakeLgMonitor:
+    """The lighting controller in an LG UltraGear monitor, at the USB report level.
+
+    It stands in for glowbo.devices.winhid (enumerate, open_device) and for the opened
+    device (write, read, flush, close). It checks every packet the way the real firmware
+    frames them, answers like it, and remembers what the ring would show."""
+
+    PATH = r"\\?\hid#vid_043e&pid_9a8a&mi_01#9&fa4e&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+
+    def __init__(self, log: list) -> None:
+        from glowbo.devices import winhid
+
+        self.HidError, self.HidTimeout = winhid.HidError, winhid.HidTimeout
+        self.log = log  # ("power", bool) ("level", n) ("mode", n) ("frame", showing, average rgb, leds)
+        self.bad: list[str] = []  # anything real firmware would choke on
+        self.power, self.level, self.mode = True, 7, 1
+        self.leds: list[tuple[int, ...]] = [(0, 0, 0)] * 48
+        self._partial = b""
+        self._replies: deque[bytes] = deque(maxlen=32)
+
+    # ---- the winhid module
+    def enumerate(self, vendor_id=None, product_id=None) -> list[dict]:  # noqa: ANN001
+        return [{"path": self.PATH, "vendor_id": 0x043E, "product_id": 0x9A8A, "version": 0x0607,
+                 "usage_page": 0xFF01, "usage": 1, "input_len": 65, "output_len": 65, "serial": "FAKE",
+                 "product": "Fake LG UltraGear"}]
+
+    def open_device(self, path: str, output_len: int = 65, input_len: int = 65) -> FakeLgMonitor:
+        return self
+
+    # ---- the open device
+    def flush(self) -> None:
+        self._replies.clear()
+
+    def close(self) -> None:
+        pass
+
+    def read(self, timeout: float = 0.5) -> bytes:
+        if not self._replies:
+            raise self.HidTimeout("USB read timed out")
+        return self._replies.popleft()
+
+    def write(self, payload: bytes, timeout: float = 0.5) -> None:
+        if len(payload) > 64:
+            self.bad.append("a report longer than 64 bytes")
+        data = self._partial + bytes(payload)
+        if data[:2] != b"SC" or len(data) < 8:
+            self.bad.append(f"not a packet: {data[:8].hex()}")
+            self._partial = b""
+            return
+        total = 5 + data[4] + 3  # header, data, checksum, 'ED'
+        if len(data) < total:  # a frame arrives over three reports
+            if len(payload) != 64:
+                self.bad.append("a short report in the middle of a packet")
+            self._partial = data
+            return
+        self._partial = b""
+        crc = 0
+        for b in data[:total - 3]:
+            crc ^= b
+        if data[3] != 2 or data[total - 3] != crc or data[total - 2:total] != b"ED":
+            self.bad.append(f"bad framing or checksum on command {data[2]:02x}")
+            return
+        self._handle(data[2], data[5:total - 3])
+
+    def _handle(self, cmd: int, body: bytes) -> None:
+        answer = bytes(6)
+        if cmd == 0xCF and len(body) == 2 and body[0] == 1 and body[1] <= 12:  # on, and the level if not 0
+            self.power = True
+            if body[1]:
+                self.level = body[1]
+            self.log.append(("level", body[1]) if body[1] else ("power", True))
+        elif cmd == 0xCF and body == b"\x02\x00":
+            self.power = False
+            self.log.append(("power", False))
+        elif cmd == 0xCA and len(body) == 2 and body[0] == 3 and body[1] in (1, 2, 3, 4, 5, 6, 8):
+            self.mode, self.power = body[1], True
+            self.log.append(("mode", body[1]))
+        elif cmd == 0xC1 and len(body) == 145 and body[0] == 0:
+            if 0 in body[1:]:
+                self.bad.append("a colour part of 0 in a frame (it can hang the real controller)")
+            self.leds = [tuple(body[i:i + 3]) for i in range(1, 145, 3)]
+            average = tuple(sum(led[c] for led in self.leds) / 48 for c in range(3))
+            self.log.append(("frame", self.power and self.mode == 8, average, self.leds))
+            answer = bytes(5) + b"\x02"
+        elif cmd == 0xCE and not body:
+            answer = bytes((0, 1 if self.power else 2, 0, 1, 12, self.level))
+        else:
+            self.bad.append(f"unknown command {cmd:02x} {body.hex()}")
+            return
+        reply = bytes((0x52, cmd, 2, 6)) + answer
+        crc = 0
+        for b in reply:
+            crc ^= b
+        self._replies.append((reply + bytes((crc,))).ljust(64, b"\0"))
+
+
 class Fakes:
     def __init__(self) -> None:
         self.log: dict[str, list] = {k: [] for k in ("wled", "nanoleaf", "nanoleaf_udp", "elgato", "bridge", "hass",
-                                                     "lifx", "govee")}
+                                                     "lifx", "govee", "lgmonitor")}
+        self.lg = FakeLgMonitor(self.log["lgmonitor"])
         self.wled = {"on": True, "bri": 128, "seg": [{"fx": 0, "sx": 128, "col": [[255, 120, 40]]}]}
         self.nano = {"on": {"value": True}, "brightness": {"value": 60, "min": 0, "max": 100},
                      "hue": {"value": 20}, "sat": {"value": 90}, "ct": {"value": 4000, "min": 1200, "max": 6500},
